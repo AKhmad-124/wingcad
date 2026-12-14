@@ -137,6 +137,101 @@ def clearance_status(
     return ClearanceStatus.OK
 
 
+@dataclass
+class SparPairClearance:
+    first_index: int
+    second_index: int
+    axis_distance_mm: float  # closest distance between the two spar axes
+    gap_mm: float            # axis distance minus the two spar radii
+
+    @property
+    def intersects(self) -> bool:
+        """True when the two spar cylinders overlap or just touch."""
+        return self.gap_mm <= 0
+
+    def status(
+        self,
+        threshold_mm: float = 5.0,
+        warn_enabled: bool = True,
+    ) -> ClearanceStatus:
+        return clearance_status(self.gap_mm, threshold_mm, warn_enabled)
+
+
+def _vector_subtract(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _vector_dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _segment_segment_distance(p1, q1, p2, q2) -> float:
+    """Closest distance between segments p1-q1 and p2-q2 (3D points)."""
+    d1 = _vector_subtract(q1, p1)
+    d2 = _vector_subtract(q2, p2)
+    r = _vector_subtract(p1, p2)
+    a = _vector_dot(d1, d1)
+    e = _vector_dot(d2, d2)
+    f = _vector_dot(d2, r)
+
+    if a <= 0.0 and e <= 0.0:
+        return math.sqrt(_vector_dot(r, r))
+    if a <= 0.0:
+        s = 0.0
+        t = max(0.0, min(1.0, f / e)) if e > 0 else 0.0
+    else:
+        c = _vector_dot(d1, r)
+        if e <= 0.0:
+            t = 0.0
+            s = max(0.0, min(1.0, -c / a))
+        else:
+            b = _vector_dot(d1, d2)
+            denom = a * e - b * b
+            s = max(0.0, min(1.0, (b * f - c * e) / denom)) if denom > 0 else 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                t = 0.0
+                s = max(0.0, min(1.0, -c / a))
+            elif t > 1.0:
+                t = 1.0
+                s = max(0.0, min(1.0, (b - c) / a))
+
+    c1 = (p1[0] + d1[0] * s, p1[1] + d1[1] * s, p1[2] + d1[2] * s)
+    c2 = (p2[0] + d2[0] * t, p2[1] + d2[1] * t, p2[2] + d2[2] * t)
+    diff = _vector_subtract(c1, c2)
+    return math.sqrt(_vector_dot(diff, diff))
+
+
+def spar_pair_clearances(geometry: WingGeometry, spars) -> list[SparPairClearance]:
+    """Gap between every pair of spars along the wing.
+
+    Each spar is a straight cylinder between its root and tip centers, so
+    the check is the closest distance between the two axes minus the sum
+    of the radii. Negative means the spars intersect each other.
+    """
+    semi = geometry.p.semi_span()
+    axes = []
+    for spar in spars:
+        root = tuple(float(v) for v in geometry.spar_center_3d(spar.root_frac, 0.0))
+        tip = tuple(float(v) for v in geometry.spar_center_3d(spar.tip_frac, semi))
+        axes.append((root, tip))
+
+    pairs = []
+    for i in range(len(spars)):
+        for j in range(i + 1, len(spars)):
+            distance = _segment_segment_distance(
+                axes[i][0], axes[i][1], axes[j][0], axes[j][1]
+            )
+            radii = (float(spars[i].diameter) + float(spars[j].diameter)) / 2.0
+            pairs.append(SparPairClearance(
+                first_index=i,
+                second_index=j,
+                axis_distance_mm=distance,
+                gap_mm=distance - radii,
+            ))
+    return pairs
+
+
 def spar_clearance(geometry: WingGeometry, spar: Spar) -> SparClearance:
     """Material left around a spar at the root and tip: local airfoil
     thickness at the spar's chordwise position, minus the spar diameter,

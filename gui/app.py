@@ -29,6 +29,7 @@ from core.calculations import (
     mean_chord,
     resolve_chords,
     spar_clearance,
+    spar_pair_clearances,
     taper_ratio,
     wing_area,
 )
@@ -256,7 +257,10 @@ class AutoWingApp(tk.Tk):
         self.tol_canvas = FigureCanvasTkAgg(self.tol_fig, master=pad)
         self.tol_canvas.get_tk_widget().pack(fill="x", pady=(0, 8))
 
-        columns = ("spar", "root_thick", "root_clear", "tip_thick", "tip_clear", "status")
+        columns = (
+            "spar", "root_thick", "root_clear", "tip_thick", "tip_clear",
+            "spar_gap", "status",
+        )
         self.tol_tree = ttk.Treeview(pad, columns=columns, show="headings", height=7)
         headings = {
             "spar": "Spar",
@@ -264,11 +268,12 @@ class AutoWingApp(tk.Tk):
             "root_clear": "Root clearance (mm)",
             "tip_thick": "Tip thickness (mm)",
             "tip_clear": "Tip clearance (mm)",
+            "spar_gap": "Min spar gap (mm)",
             "status": "Status",
         }
         for col in columns:
             self.tol_tree.heading(col, text=headings[col])
-            self.tol_tree.column(col, width=135, anchor="center")
+            self.tol_tree.column(col, width=118, anchor="center")
         self.tol_tree.tag_configure("warning", foreground="#b58100")
         self.tol_tree.tag_configure("error", foreground="#d1242f")
         self.tol_tree.pack(fill="both", expand=True)
@@ -466,11 +471,34 @@ class AutoWingApp(tk.Tk):
             rows.append((i, spar, clearance, status))
         return rows
 
+    def _spar_pair_rows(self):
+        if not hasattr(self, "_geometry"):
+            return []
+        return spar_pair_clearances(
+            self._geometry, [row.to_spar() for row in self.spar_rows]
+        )
+
     def _refresh_tolerances(self):
         self.tol_tree.delete(*self.tol_tree.get_children())
+        pair_rows = self._spar_pair_rows()
+        min_gap = {}
+        pair_status = {}
+        rank = {ClearanceStatus.OK: 0, ClearanceStatus.WARNING: 1, ClearanceStatus.ERROR: 2}
+        for pair in pair_rows:
+            status = pair.status(self._threshold, self._warn_enabled)
+            for idx in (pair.first_index, pair.second_index):
+                if idx not in min_gap or pair.gap_mm < min_gap[idx]:
+                    min_gap[idx] = pair.gap_mm
+                if rank[status] > rank.get(pair_status.get(idx, ClearanceStatus.OK), 0):
+                    pair_status[idx] = status
+
         warn_count = 0
         error_count = 0
-        for i, _spar, clearance, status in self._clearance_rows():
+        for i, _spar, clearance, skin_status in self._clearance_rows():
+            status = skin_status
+            neighbour = pair_status.get(i, ClearanceStatus.OK)
+            if rank[neighbour] > rank[status]:
+                status = neighbour
             tags = ()
             if status is ClearanceStatus.ERROR:
                 tags = ("error",)
@@ -478,17 +506,32 @@ class AutoWingApp(tk.Tk):
             elif status is ClearanceStatus.WARNING:
                 tags = ("warning",)
                 warn_count += 1
+            gap_text = f"{min_gap[i]:.2f}" if i in min_gap else "-"
             self.tol_tree.insert("", "end", tags=tags, values=(
                 f"Spar {i + 1}",
                 f"{clearance.root_thickness_mm:.2f}",
                 f"{clearance.root_clearance_mm:.2f}",
                 f"{clearance.tip_thickness_mm:.2f}",
                 f"{clearance.tip_clearance_mm:.2f}",
+                gap_text,
                 status.value.upper(),
             ))
+        if pair_rows:
+            worst = min(pair_rows, key=lambda p: p.gap_mm)
+            pair_text = (
+                f"Spar-spar min gap {worst.gap_mm:.2f} mm "
+                f"(Spar {worst.first_index + 1}-{worst.second_index + 1})"
+            )
+            if worst.intersects:
+                pair_text = (
+                    f"Spar-spar OVERLAP (Spar {worst.first_index + 1}-"
+                    f"Spar {worst.second_index + 1}) {worst.gap_mm:.2f} mm"
+                )
+        else:
+            pair_text = "Spar-spar n/a"
         self.tol_status_var.set(
             f"{len(self.spar_rows)} spar(s): {warn_count} warning(s), "
-            f"{error_count} error(s), minimum {self._threshold:.1f} mm"
+            f"{error_count} error(s), minimum {self._threshold:.1f} mm | {pair_text}"
         )
         self._draw_tolerance_sections()
 
@@ -508,6 +551,17 @@ class AutoWingApp(tk.Tk):
         self.tol_canvas.draw_idle()
 
     def _tolerance_summary(self):
+        pair_rows = self._spar_pair_rows()
+        pair_errors = [
+            p for p in pair_rows
+            if p.status(self._threshold, self._warn_enabled) is ClearanceStatus.ERROR
+        ]
+        if pair_errors:
+            p = pair_errors[0]
+            return (
+                ClearanceStatus.ERROR,
+                f"ERROR - Spar {p.first_index + 1} intersects Spar {p.second_index + 1}",
+            )
         rows = self._clearance_rows()
         errors = [i for i, _s, _c, status in rows if status is ClearanceStatus.ERROR]
         warnings = [i for i, _s, _c, status in rows if status is ClearanceStatus.WARNING]
@@ -519,6 +573,17 @@ class AutoWingApp(tk.Tk):
                 f"WARNING - {len(warnings)} spar(s) below the "
                 f"{self._threshold:.1f} mm minimum clearance",
             )
+        pair_warnings = [
+            p for p in pair_rows
+            if p.status(self._threshold, self._warn_enabled) is ClearanceStatus.WARNING
+        ]
+        if pair_warnings:
+            p = pair_warnings[0]
+            return (
+                ClearanceStatus.WARNING,
+                f"WARNING - Spar {p.first_index + 1} and Spar {p.second_index + 1} "
+                f"are only {p.gap_mm:.1f} mm apart",
+            )
         return ClearanceStatus.OK, "OK - all clearances pass"
 
     def _summary_rows(self):
@@ -527,6 +592,17 @@ class AutoWingApp(tk.Tk):
         params = self._geometry.p
         structure = self._structure
         _status, message = self._tolerance_summary()
+        pair_rows = self._spar_pair_rows()
+        if pair_rows:
+            worst_pair = min(pair_rows, key=lambda p: p.gap_mm)
+            spar_gap_text = (
+                f"{worst_pair.gap_mm:.2f} mm "
+                f"(Spar {worst_pair.first_index + 1} to Spar {worst_pair.second_index + 1})"
+            )
+            if worst_pair.intersects:
+                spar_gap_text += " OVERLAP"
+        else:
+            spar_gap_text = "n/a (fewer than 2 spars)"
         return [
             ("Span", f"{full_span(params):.1f} mm"),
             ("Semi-span", f"{params.semi_span():.1f} mm"),
@@ -546,6 +622,7 @@ class AutoWingApp(tk.Tk):
             ("Rib thickness", f"{structure.p.rib_thickness:.1f} mm"),
             ("Spars", f"{len(structure.p.spars)}"),
             ("Spar hole clearance", f"{self._hole_clearance:.1f} mm added to spar diameter"),
+            ("Minimum spar gap", spar_gap_text),
             ("Tolerance status", message),
         ]
 

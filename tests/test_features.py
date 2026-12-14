@@ -11,6 +11,7 @@ from core.calculations import (
     clearance_status,
     mean_chord,
     resolve_chords,
+    spar_pair_clearances,
     taper_ratio,
     wing_area,
 )
@@ -249,6 +250,65 @@ def test_spar_clearance_status_uses_worst_end(
         tip_clearance_mm=tip_clear,
     )
     assert clearance.status(threshold, warn) is expected
+
+
+# ---------- spar to spar clearance ----------
+
+
+def _flat_geometry(root_chord=300.0, tip_chord=150.0, span=1200.0):
+    return WingGeometry(WingParams(
+        naca_root="0012",
+        naca_tip="0012",
+        root_chord=root_chord,
+        tip_chord=tip_chord,
+        span=span,
+        sweep_deg=0.0,
+        dihedral_deg=0.0,
+        twist_deg=0.0,
+    ))
+
+
+def test_spar_pair_clearance_separated_spars():
+    geometry = _flat_geometry()
+    pairs = spar_pair_clearances(geometry, [Spar(0.25, 0.25, 6.0), Spar(0.60, 0.60, 6.0)])
+
+    assert len(pairs) == 1
+    # Closest approach is just before the tip (about 52.4 mm axis distance,
+    # near the 52.5 mm tip-to-tip chordwise separation).
+    assert pairs[0].axis_distance_mm == pytest.approx(52.4, abs=0.15)
+    assert pairs[0].gap_mm == pytest.approx(46.4, abs=0.15)
+    assert not pairs[0].intersects
+    assert pairs[0].status() is ClearanceStatus.OK
+
+
+def test_spar_pair_clearance_identical_spars_overlap():
+    geometry = _flat_geometry()
+    pairs = spar_pair_clearances(geometry, [Spar(0.25, 0.25, 6.0), Spar(0.25, 0.25, 6.0)])
+
+    assert pairs[0].axis_distance_mm == pytest.approx(0.0)
+    assert pairs[0].gap_mm == pytest.approx(-6.0)
+    assert pairs[0].intersects
+    assert pairs[0].status() is ClearanceStatus.ERROR
+    # Errors stay errors even when warnings are switched off.
+    assert pairs[0].status(warn_enabled=False) is ClearanceStatus.ERROR
+
+
+def test_spar_pair_clearance_crossing_spars_intersect():
+    geometry = _flat_geometry(root_chord=300.0, tip_chord=300.0, span=1000.0)
+    pairs = spar_pair_clearances(geometry, [Spar(0.20, 0.80, 6.0), Spar(0.80, 0.20, 6.0)])
+
+    assert pairs[0].gap_mm == pytest.approx(-6.0)
+    assert pairs[0].intersects
+
+
+def test_spar_pair_clearance_three_spars_and_single_spar():
+    geometry = _flat_geometry()
+    spars = [Spar(0.20, 0.20, 5.0), Spar(0.45, 0.45, 6.0), Spar(0.70, 0.70, 5.0)]
+
+    pairs = spar_pair_clearances(geometry, spars)
+    assert [(p.first_index, p.second_index) for p in pairs] == [(0, 1), (0, 2), (1, 2)]
+    assert all(not p.intersects for p in pairs)
+    assert spar_pair_clearances(geometry, spars[:1]) == []
 
 
 # ---------- planform summary math ----------

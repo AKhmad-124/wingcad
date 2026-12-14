@@ -69,7 +69,8 @@ anything above this is easy to fit and assemble.
   chord fills in automatically (the tip field fades while taper mode is on)
 - Done: Tolerances tab: root/tip section drawings with centered spars,
   per-spar thickness and clearance, a minimum clearance of 5 mm with an
-  on/off warning toggle, and red errors for spars that intersect the skin
+  on/off warning toggle, red errors for spars that intersect the skin,
+  and a spar-to-spar check (minimum gap column, overlap is an error)
 - Done: Summary tab: span, area, aspect ratio, mean chord, planform angles,
   rib spacing, spar count, and an overall tolerance status
 - Done: 3D preview uses a fixed 5x thickness vertical scale and a reset button
@@ -140,7 +141,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-The suite currently has 200 tests: 183 core/viz/CAD helpers and 17 GUI.
+The suite currently has 206 tests: 187 core/viz/CAD helpers and 19 GUI.
 
 Coverage highlights:
 

@@ -63,9 +63,12 @@ def _row_tags(app):
 
 
 def _set_uniform_small_spars(app, diameter="14"):
-    for row in app.spar_rows:
-        row.root_pct.var.set("25")
-        row.tip_pct.var.set("25")
+    # Alternate chord positions so the spars themselves do not overlap;
+    # these helpers exercise skin clearance only.
+    for idx, row in enumerate(app.spar_rows):
+        pct = "25" if idx % 2 == 0 else "60"
+        row.root_pct.var.set(pct)
+        row.tip_pct.var.set(pct)
         row.uniform_var.set(True)
         row.diameter.var.set(diameter)
 
@@ -163,6 +166,35 @@ def test_clearance_table_marks_warning_below_threshold(window):
     assert len(tags) == len(window.spar_rows)
     assert all("warning" in row for row in tags)
     assert all("error" not in row for row in tags)
+
+
+def test_spar_gap_column_shows_positive_gap_for_default_example(window):
+    values = [
+        window.tol_tree.item(item, "values")
+        for item in window.tol_tree.get_children()
+    ]
+
+    gaps = [float(row[5]) for row in values]
+    assert len(gaps) == len(window.spar_rows)
+    assert all(gap > 0 for gap in gaps)
+    assert gaps[0] == pytest.approx(gaps[1])
+    assert "Spar-spar" in window.tol_status_var.get()
+
+
+def test_spar_on_spar_overlap_is_error(window):
+    for row in window.spar_rows:
+        row.root_pct.var.set("25")
+        row.tip_pct.var.set("25")
+        row.uniform_var.set(True)
+        row.diameter.var.set("10")
+    window._refresh_preview()
+
+    tags = _row_tags(window)
+    assert all("error" in row for row in tags)
+
+    rows = dict(window._summary_rows())
+    assert rows["Minimum spar gap"].startswith("-10.00 mm")
+    assert rows["Tolerance status"] == "ERROR - Spar 1 intersects Spar 2"
 
 
 def test_clearance_table_marks_error_for_total_intersection(window):

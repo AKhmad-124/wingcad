@@ -240,6 +240,44 @@ together, then `tight_layout`. Guard tiny events (hidden tab reports
 `tests/test_gui.py`. Lesson: never resize a TkAgg figure by hand; always
 go through the canvas resize method.
 
+## Timed full builds (2026-12-14)
+
+Three full builds through `build_wing_part` in one SolidWorks session,
+timed with `perf_counter` around the build call (save time measured to
+file write completion). All feature error codes were 0 after rebuild.
+
+| Run | Inputs | Build | With save | Bodies |
+|---|---|---|---|---|
+| run1_default_2spar | 4415/2415, 300/150, span 1200, sweep 8, dihedral 3, twist -3, 8 ribs x 3 mm, spars 25/30% and 60% dia 6 | 263.8 s | 273.3 s | 11 |
+| run2_rectangular_2spar | 0012/2412, 250/250, span 1000, sweep 0, dihedral 0, twist 0, 6 ribs x 2.5 mm, spars 30% dia 8 and 65% dia 5 | 182.2 s | 190.7 s | 9 |
+| run3_tapered_3spar | 4412/2408, 320/160, span 1500, sweep 10, dihedral 4, twist -4, 9 ribs x 3 mm, spars 20/25% dia 5, 45% dia 6, 60% dia 5 | 345.3 s | 357.4 s | 13 |
+
+Files are in `autowing_timed_runs` under the temp opencode folder
+(`run1_default_2spar`, `run2_rectangular_2spar`, `run3_tapered_3spar`,
+each `.SLDPRT` and `.STEP`). The timed runner itself was a throwaway
+script outside the repo; recreate it from this table if needed.
+Finished runs 1 and 2 were closed after saving; run 3 was left open.
+On run 3, SolidWorks itself reports zero rib-spar interference pairs
+and zero spar-spar interference pairs.
+
+Timing lesson: build time scales mostly with feature count (ribs plus
+datum/sketch creation). Expect roughly 20 to 30 seconds per rib plus
+spar/skin features on this machine. Do not judge a hang from a slow
+first minute; watch the per-feature status reports instead.
+
+## Spar-to-spar check in the GUI
+
+The Tolerances tab now also checks spars against each other
+in Python (no SolidWorks needed):
+`core.calculations.spar_pair_clearances` computes the closest distance
+between the two straight spar axes minus the sum of radii. Negative
+means overlap. The table gained a "Min spar gap (mm)" column, the
+status line names the closest pair, the Summary gained a
+"Minimum spar gap" row, and a spar overlap forces an ERROR status
+("Spar A intersects Spar B") even when skin clearances pass. The same
+5 mm threshold and warning toggle classify small positive gaps as
+warnings.
+
 ## Remaining work
 
 - Physical fit test: cut one rib with the 1 mm slot and slide a real spar
