@@ -5,6 +5,12 @@ preview) driving SolidWorks to build the 3D solid, ribs, and spars.
 
 ## Preview
 
+![SolidWorks 2025 build: tapered wing with transparent skin, pine ribs, and three alumina spars](docs/preview/solidworks-3spar.png)
+
+The wing built in SolidWorks 2025 (isometric view, planes hidden): semi-transparent
+skin loft over pine rib extrudes with three continuous alumina spars passing
+through the slotted ribs.
+
 ![AutoWing app - Preview tab](docs/preview/app-preview.png)
 
 The Preview tab shows the root/tip airfoil comparison, the planform with ribs
@@ -17,11 +23,14 @@ The Tolerances tab draws the root and tip sections with each spar centered on
 the mid-thickness line, followed by the clearance table. Warning and error
 states color the table text only, not the row.
 
-Screenshots are captured from the running app with:
+App screenshots are captured from the running app with:
 
 ```
 python docs/capture_app.py
 ```
+
+The SolidWorks image at the top is exported from the SolidWorks graphics
+view (isometric, planes and sketches hidden), not a desktop capture.
 
 ## Tolerance checks
 
