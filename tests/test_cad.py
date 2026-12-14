@@ -4,10 +4,14 @@ import pytest
 from cad.solidworks_api import (
     SolidWorksError,
     _circle_points_mm,
+    _extrude_sketch,
     _loft_profiles,
     _make_circle_sketch,
+    _make_rib_sketch,
     _make_spline_sketch,
     _newest_feature_name,
+    _sketch_spline_data_m,
+    _slot_points_mm,
     _spline_point_data_m,
     is_available,
 )
@@ -60,6 +64,59 @@ def test_circle_points_reject_non_positive_radius():
         _circle_points_mm([0, 0, 0], 0.0)
 
 
+def _distance_to_segment_xz(point_xz, a_xz, b_xz):
+    a = np.asarray(a_xz, dtype=float)
+    b = np.asarray(b_xz, dtype=float)
+    p = np.asarray(point_xz, dtype=float)
+    ab = b - a
+    t = np.clip(np.dot(p - a, ab) / np.dot(ab, ab), 0.0, 1.0)
+    return float(np.linalg.norm(p - (a + t * ab)))
+
+
+def test_slot_points_form_capsule_around_drift_segment():
+    front = np.array([100.0, 7.0, 10.0])
+    back = np.array([103.0, 10.0, 14.0])
+    points = _slot_points_mm(front, back, radius_mm=3.0, arc_points=8)
+
+    assert np.allclose(points[:, 1], front[1])
+    for point in points:
+        dist = _distance_to_segment_xz(point[[0, 2]], front[[0, 2]], back[[0, 2]])
+        assert dist == pytest.approx(3.0, abs=1e-9)
+
+
+def test_slot_points_cover_both_end_caps():
+    front = np.array([100.0, 0.0, 10.0])
+    back = np.array([100.0, 3.0, 10.0])
+    points = _slot_points_mm(front, back, radius_mm=3.0)
+    xs = points[:, 0]
+
+    # Capsule around a segment along x reaches one radius past each center.
+    assert xs.min() == pytest.approx(100.0 - 3.0)
+    assert xs.max() == pytest.approx(100.0 + 3.0)
+
+
+def test_slot_points_zero_drift_is_a_circle():
+    center = np.array([50.0, 20.0, 5.0])
+    points = _slot_points_mm(center, center, radius_mm=2.5)
+
+    assert np.allclose(np.linalg.norm(points[:, [0, 2]] - center[[0, 2]], axis=1), 2.5)
+
+
+def test_slot_points_reject_non_positive_radius():
+    with pytest.raises(ValueError):
+        _slot_points_mm([0, 0, 0], [0, 3, 0], 0.0)
+
+
+def test_sketch_spline_data_maps_to_datum_local_axes():
+    square_mm = [[100, 0, 10], [200, 0, 20], [200, 0, 30], [100, 0, 30]]
+    data = _sketch_spline_data_m(square_mm, None)
+
+    # Local datum axes: u = -x, v = z, third coordinate 0, all in meters,
+    # with the first point repeated to close the loop.
+    assert data[:9] == pytest.approx([-0.1, 0.01, 0.0, -0.2, 0.02, 0.0, -0.2, 0.03, 0.0])
+    assert data[-3:] == data[:3]
+
+
 def test_newest_feature_name_prefers_sketch():
     before = {"Origin": "OriginFeature"}
     after = {"Origin": "OriginFeature", "Boss-Extrude1": "Boss", "3D Sketch1": "3DSketch"}
@@ -96,6 +153,9 @@ class _FakeSketchManager:
     def Insert3DSketch(self, update):
         self.in_sketch = not self.in_sketch
 
+    def InsertSketch(self, update):
+        self.in_sketch = not self.in_sketch
+
     def _add_sketch_feature(self):
         self.model.sketch_count += 1
         name = f"3D Sketch{self.model.sketch_count}"
@@ -129,6 +189,10 @@ class _FakeFeatureManager:
         self.model.loft_calls.append(args)
         return self.model.loft_result
 
+    def FeatureExtrusion2(self, *args):
+        self.model.extrude_calls.append(args)
+        return object()
+
 
 class _FakeModel:
     def __init__(self, loft_result=object(), select_ok=True):
@@ -139,6 +203,7 @@ class _FakeModel:
         self.FeatureManager = _FakeFeatureManager(self)
         self.selections = []
         self.loft_calls = []
+        self.extrude_calls = []
         self.loft_result = loft_result
         self.select_ok = select_ok
         self.cleared = 0
@@ -204,3 +269,30 @@ def test_loft_raises_when_selection_fails():
     with pytest.raises(SolidWorksError):
         _loft_profiles(model, "3D Sketch1", "3D Sketch2")
     assert model.loft_calls == []
+
+
+def test_make_rib_sketch_draws_outline_and_slots_on_plane():
+    model = _FakeModel()
+    section_mm = [[0.0, 300.0, 0.0], [300.0, 300.0, 5.0],
+                  [300.0, 300.0, 15.0], [0.0, 300.0, 20.0]]
+    slot_mm = _slot_points_mm([75.0, 300.0, 10.0], [76.0, 303.0, 11.0], 3.0)
+
+    name = _make_rib_sketch(model, "Plane1", section_mm, [slot_mm])
+
+    assert name in dict(model.features)
+    assert model.selections[0] == ("Plane1", "PLANE", False, 0)
+    assert len(model.SketchManager.spline_calls) == 2
+    outer_data, _natural = model.SketchManager.spline_calls[0]
+    # First section point (0, 300, 0) maps to local (0, 0).
+    assert outer_data[:3] == pytest.approx([0.0, 0.0, 0.0])
+
+
+def test_extrude_sketch_passes_depth_meters_and_no_merge():
+    model = _FakeModel()
+
+    _extrude_sketch(model, "Sketch1", depth_mm=3.0)
+
+    args = model.extrude_calls[0]
+    assert len(args) == 23
+    assert args[5] == pytest.approx(0.003)  # D1 depth in meters
+    assert args[17] is False  # Merge stays off: separate bodies

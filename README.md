@@ -75,12 +75,14 @@ anything above this is easy to fit and assemble.
 - Done: 3D preview uses a fixed 5x thickness vertical scale and a reset button
   restores the original isometric view
 - Done (trial branch `solidworks_trial`): SolidWorks automation
-  (`cad/solidworks_api.py`) builds the wing in SolidWorks 2025: skin loft
-  between root and tip 3D sketches, one loft slab per rib, and one lofted
-  spar per spar, all fused into a single solid. Verified live with
-  `python cad/trial_solidworks.py` (revision 33.3.0, one solid body,
-  bounding box 300 x 600 x 58 mm for the default example). Spar holes in
-  the ribs are the remaining CAD step (see below)
+  (`cad/solidworks_api.py`) builds the wing in SolidWorks 2025 with nothing
+  merged: a semi-transparent skin loft between root and tip 3D sketches,
+  one base-extruded pine rib per station with obround spar slots cut in
+  the rib sketch, and one lofted alumina spar per spar, for 11 separate
+  solid bodies. Verified live with
+  `python cad/trial_solidworks.py` (revision 33.3.0, bounding box
+  300 x 600 x 58 mm for the default example, materials read back from
+  the saved part)
 - Planned: `.exe` packaging via PyInstaller: the script is ready (`build_exe.bat`),
   needs to be run on a Windows machine with SolidWorks + pywin32 installed
 
@@ -135,7 +137,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-The suite currently has 187 tests: 171 core/viz/CAD helpers and 16 GUI.
+The suite currently has 194 tests: 178 core/viz/CAD helpers and 16 GUI.
 
 Coverage highlights:
 
@@ -162,55 +164,57 @@ required for the end user.
 
 ## Next steps to finish the SolidWorks layer
 
-1. Decide the spar hole method below and cut the spar holes through the
-   ribs. The trial build fuses the spar solids through the ribs, so it
-   proves the geometry and the API path but is not yet manufacturable.
+1. Cut a physical rib with the obround slot and check the spar fit by
+   hand. If the fit is wrong, fall back to the boolean-cut comparison
+   described below and re-cut.
 2. Test the GUI "Send to SolidWorks" button end to end on SolidWorks 2025.
 3. Add rib DXF export from the flat rib faces (never from a drawing view
    with hidden lines; see the note at the end of this section).
 
 ### Construction method (decided)
 
-- **Ribs**: each rib is its own slab feature (airfoil sketches at the rib
-  faces, `rib_thickness` apart; the trial build implements this as a thin
-  loft between the two station sketches), not cut from a single skin loft.
-  A loft-then-cut makes each rib geometrically dependent on the whole
-  skin surface, which is a pain the moment you want to add stringer
-  notches or a control-surface cutout to one specific rib. Individual
-  features keep each rib editable on its own in the feature tree.
+- **Ribs**: each rib is its own base extrude (airfoil sketch on a datum
+  plane at the rib station, extruded by `rib_thickness`), not cut from a
+  single skin loft. A loft-then-cut makes each rib geometrically dependent
+  on the whole skin surface, which is a pain the moment you want to add
+  stringer notches or a control-surface cutout to one specific rib.
+  Individual extrudes keep each rib editable on its own in the feature
+  tree. Material: pine.
 - **Skin**: still a loft (root -> tip, single feature), purely for the
-  outer aero surface. Ribs sit inside it; the skin doesn't get cut.
-- **Spars**: pass through holes cut in each rib, real 3D cylinder swept
-  along the spar's actual 3D line -- see below for the hole shape.
+  outer aero surface. Ribs sit inside it; the skin doesn't get cut. The
+  skin appearance is semi-transparent while the design is being developed.
+- **Spars**: real 3D lofted rods along the spar centerline, passing
+  through obround slots in each rib (see below). Material: alumina.
+  Nothing is merged: skin, ribs, and spars stay separate solid bodies.
 
-### Open problem: spar hole shape (not yet decided)
+### Spar hole shape
 
 A round spar rarely passes through a rib's flat face perpendicular to it
 (sweep, taper, and root/tip-varying spar position all tilt the spar
-relative to the rib plane). Two candidate solutions, both valid, choice
-still open pending seeing it cut in real material:
+relative to the rib plane). Two candidate solutions:
 
-1. **Slot / obround cut**: since a laser/CNC cuts straight through with
-   vertical walls (no chamfer), a plain ellipse sized for one exact depth
-   will bind against the rod at other depths. The fix is an obround slot
-   -- width = spar diameter, elongated along the direction the spar's
-   centerline drifts between the rib's front face and back face (length
-   = offset between `spar_center(y_front)` and `spar_center(y_back)`),
-   capped with semicircles. This guarantees the round rod's footprint
-   fits inside the cut at every depth through the material.
+1. **Slot / obround cut (implemented in the trial build)**: since a
+   laser/CNC cuts straight through with vertical walls (no chamfer), a
+   plain ellipse sized for one exact depth will bind against the rod at
+   other depths. The fix is an obround slot: width = spar diameter,
+   elongated along the direction the spar's centerline drifts between
+   the rib's front face and back face (length = offset between
+   `spar_center(y_front)` and `spar_center(y_back)`), capped with
+   semicircles. This guarantees the round rod's footprint fits inside
+   the cut at every depth through the material. The slot is part of the
+   rib sketch, so the DXF profile and the 3D hole are the same shape.
 2. **Boolean/extrude-cut from the real 3D spar solid**: build the actual
    tilted spar as a swept cylinder in the model, then use it directly as
-   the cutting tool against each rib body (combine/subtract), rather than
-   pre-computing a 2D hole shape in Python at all. SolidWorks computes
-   the exact resulting cut automatically; the tradeoff is this only
-   exists inside the SolidWorks model, so it doesn't give a ready-made
-   DXF hole shape the way the slot approach does.
+   the cutting tool against each rib body (combine/subtract). SolidWorks
+   computes the exact resulting cut automatically; the tradeoff is slanted
+   hole walls that a laser cannot cut, so it does not give a ready-made
+   flat DXF hole shape the way the slot approach does.
 
-Decision deferred until we're testing against real SolidWorks output --
-practical fit matters more here than which is "more correct" on paper.
+The slot is the current default. It gets confirmed or replaced by a
+physical fit test with a cut rib and a real spar sample.
 Rib DXF exports, whichever method wins, must come from face export
 (right-click flat face -> Export to DXF/DWG), never from a drawing view
-with hidden lines on -- a drawing view overlays the far face's hole as
+with hidden lines on: a drawing view overlays the far face's hole as
 hidden-line geometry, which reads as a second, offset loop bleeding
 through the first.
 

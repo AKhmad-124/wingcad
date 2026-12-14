@@ -257,6 +257,22 @@ class AutoWingApp(tk.Tk):
         self.tol_tree.tag_configure("warning", foreground="#b58100")
         self.tol_tree.tag_configure("error", foreground="#d1242f")
         self.tol_tree.pack(fill="both", expand=True)
+        # The figure is created with a fixed size, but the canvas widget
+        # resizes with the window. Bind <Configure> so the figure follows
+        # the widget pixel size; otherwise the drawing stays slightly
+        # smaller than the widget after a window resize.
+        self._bind_tol_resize()
+
+    def _bind_tol_resize(self):
+        widget = self.tol_canvas.get_tk_widget()
+
+        def on_resize(event):
+            fig = self.tol_fig
+            fig.set_size_inches(event.width / fig.dpi, event.height / fig.dpi)
+            fig.tight_layout()
+            self.tol_canvas.draw_idle()
+
+        widget.bind("<Configure>", on_resize)
 
     def _build_summary(self, parent):
         pad = ttk.Frame(parent, padding=16)
@@ -534,20 +550,53 @@ class AutoWingApp(tk.Tk):
         if not hasattr(self, "_geometry"):
             self._refresh_preview()
 
-        def worker():
+        import queue
+        try:
+            import pythoncom
+        except ImportError:
+            pythoncom = None
+
+        status_queue = queue.Queue()
+
+        def queue_status(msg):
+            status_queue.put(msg)
+
+        def pump():
             try:
-                self.status_var.set("Connecting to SolidWorks...")
+                while True:
+                    msg = status_queue.get_nowait()
+                    if msg is None:
+                        break
+                    self.status_var.set(msg)
+            except queue.Empty:
+                pass
+            self.after(0, pump)
+
+        def worker():
+            if pythoncom is not None:
+                try:
+                    pythoncom.CoInitialize()
+                except Exception:
+                    pass
+            try:
                 session = solidworks_api.SolidWorksSession()
                 solidworks_api.build_wing_part(
                     session, self._geometry, self._structure,
-                    status_cb=lambda m: self.status_var.set(m),
+                    status_cb=queue_status,
                 )
-                self.status_var.set("Wing sent to SolidWorks.")
-            except solidworks_api.SolidWorksError as exc:
-                self.status_var.set("SolidWorks error (see popup).")
+                queue_status("Wing sent to SolidWorks.")
+            except Exception as exc:
+                queue_status(f"SolidWorks error: {exc}")
                 messagebox.showerror("SolidWorks error", str(exc))
+            finally:
+                if pythoncom is not None:
+                    try:
+                        pythoncom.CoUninitialize()
+                    except Exception:
+                        pass
 
         threading.Thread(target=worker, daemon=True).start()
+        self.after(0, pump)
 
 
 def main():

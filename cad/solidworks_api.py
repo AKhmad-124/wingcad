@@ -7,14 +7,22 @@ returns False and the app should disable the "Send to SolidWorks" action
 rather than crash.
 
 Construction approach (see README for the full rationale):
+- Nothing is merged. Skin, ribs, and spars stay separate solid bodies.
 - The skin is one loft between a root 3D sketch and a tip 3D sketch. Each
   sketch is a closed spline through the section points at that station, so
-  sweep, dihedral, and twist come from the 3D station coordinates.
-- Each rib is its own small loft between two nearby station sketches, so it
-  stays an independent body that can be edited or suppressed on its own.
+  sweep, dihedral, and twist come from the 3D station coordinates. The skin
+  gets a semi-transparent appearance while the design is being developed.
+- Each rib is its own base extrude: an airfoil sketch on a datum plane at
+  the rib station, extruded by rib_thickness. Ribs are never cut from the
+  skin loft, so stringers and control surfaces can be added per rib later.
+  Spar holes are obround slots in the rib sketch (see `_slot_points_mm`):
+  a laser cuts with vertical walls, so the slot must contain the tilted
+  spar footprint at every depth through the rib, not just at one face.
 - Each spar is a loft between two circles at the root and tip spar centers.
   The centers come from `WingGeometry.spar_center_3d`, so the spar sits on
   the local mid-thickness line, centered in the airfoil.
+- Materials: spars are Alumina, ribs are Pine (SolidWorks material
+  library), skin is transparent-tinted (appearance only, no material yet).
 
 All SolidWorks API lengths are in meters. The core geometry works in
 millimeters, so every point is divided by 1000 on the way in.
@@ -66,6 +74,14 @@ except ImportError:  # non-Windows platform
 SW_DEFAULT_TEMPLATE_PART = 8  # swUserPreferenceStringValue_e.swDefaultTemplatePart
 SW_DOC_PART = 1               # swDocumentTypes_e.swDocPART
 PROFILE_MAX_POINTS = 64       # spline points kept per airfoil profile sketch
+SLOT_ARC_POINTS = 8           # spline points per semicircle end of a spar slot
+RIB_BASE_PLANE = "Right Plane"  # XZ plane (y = 0) in the default template
+SKIN_TRANSPARENCY = 0.6       # 0 = opaque, 1 = fully transparent
+RIB_MATERIAL = "Pine"
+SPAR_MATERIAL = "Alumina"
+_MATERIAL_DB_CANDIDATES = [
+    r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\lang\english\sldmaterials\solidworks materials.sldmat",
+]
 _MM_PER_M = 1000.0
 _SW_TYPELIB_GUID = "{83A33D31-27C5-11CE-BFD4-00400513BB57}"
 _SW_GEN = None  # False = unavailable, None = not tried yet
@@ -153,13 +169,9 @@ def _spline_variant(point_data_m):
 
 # ---------- pure helpers (unit testable without SolidWorks) ----------
 
-def _spline_point_data_m(points_mm, max_points: int = PROFILE_MAX_POINTS) -> list[float]:
-    """Flatten Nx3 points in mm into the meters array CreateSpline2 expects.
-
-    The profile is treated as a closed loop: a duplicated closing point is
-    dropped and the first point is repeated at the end, so the spline comes
-    back to its start. Long profiles are downsampled evenly.
-    """
+def _closed_loop_array(points_mm, max_points: int | None) -> np.ndarray:
+    """Nx3 loop points with any duplicate closing point removed, optionally
+    downsampled evenly, then with the first point repeated at the end."""
     arr = np.asarray(points_mm, dtype=float)
     if arr.ndim != 2 or arr.shape[1] != 3 or len(arr) < 4:
         raise ValueError("Expected an Nx3 array with at least 4 points.")
@@ -171,8 +183,74 @@ def _spline_point_data_m(points_mm, max_points: int = PROFILE_MAX_POINTS) -> lis
         idx = np.unique(np.linspace(0, len(arr) - 1, max_points).round().astype(int))
         arr = arr[idx]
 
-    closed = np.vstack([arr, arr[:1]])
+    return np.vstack([arr, arr[:1]])
+
+
+def _spline_point_data_m(points_mm, max_points: int = PROFILE_MAX_POINTS) -> list[float]:
+    """Flatten Nx3 points in mm into the meters array CreateSpline2 expects
+    for a 3D sketch. The profile is treated as a closed loop."""
+    closed = _closed_loop_array(points_mm, max_points)
     return (closed / _MM_PER_M).ravel().tolist()
+
+
+def _sketch_spline_data_m(points_mm, max_points: int | None = PROFILE_MAX_POINTS) -> list[float]:
+    """Spline data for a 2D sketch on a datum plane parallel to XZ.
+
+    Datum planes here are offset from the Right Plane, whose local axes map
+    to global coordinates as u = -x and v = z (verified live on SW 2025),
+    with the plane sitting at the station span offset. So a global point
+    (x, y, z) is drawn at sketch coordinates (-x, z, 0), in meters.
+    """
+    closed = _closed_loop_array(points_mm, max_points)
+    local = np.column_stack([-closed[:, 0], closed[:, 2], np.zeros(len(closed))])
+    return (local / _MM_PER_M).ravel().tolist()
+
+
+def _slot_points_mm(center_front_mm, center_back_mm, radius_mm: float,
+                    arc_points: int = SLOT_ARC_POINTS):
+    """Perimeter points of the obround spar slot through one rib, in mm.
+
+    A tilted circular spar drifts between the rib front and back faces, and
+    a laser cuts with vertical walls, so the hole must be a slot: width
+    equal to the spar diameter, centered on the segment joining the spar
+    center at the front face to the spar center at the back face, with
+    semicircular ends. The returned points lie in the front face plane
+    (constant y) and walk the capsule perimeter in order.
+    """
+    front = np.asarray(center_front_mm, dtype=float)
+    back = np.asarray(center_back_mm, dtype=float)
+    if front.shape != (3,) or back.shape != (3,):
+        raise ValueError("Slot centers must be 3-vectors.")
+    radius = float(radius_mm)
+    if radius <= 0:
+        raise ValueError("Slot radius must be greater than zero.")
+    if arc_points < 3:
+        raise ValueError("A slot arc needs at least 3 points.")
+
+    p0 = front[[0, 2]]
+    p1 = back[[0, 2]]
+    drift = p1 - p0
+    length = float(np.hypot(drift[0], drift[1]))
+
+    if length < 1e-9:
+        t = np.linspace(0.0, 2.0 * np.pi, 2 * arc_points, endpoint=False)
+        xz = p0 + radius * np.column_stack([np.cos(t), np.sin(t)])
+    else:
+        # u points along the slot, n is its in-plane perpendicular.
+        u = drift / length
+        n = np.array([-u[1], u[0]])
+        points_xz = []
+        # Cap at the back center: from +n side, through +u, to -n side.
+        for i in range(arc_points + 1):
+            t = np.pi / 2 - i * np.pi / arc_points
+            points_xz.append(p1 + radius * (np.cos(t) * u + np.sin(t) * n))
+        # Cap at the front center: from -n side, through -u, to +n side.
+        for i in range(1, arc_points + 1):
+            t = -np.pi / 2 - i * np.pi / arc_points
+            points_xz.append(p0 + radius * (np.cos(t) * u + np.sin(t) * n))
+        xz = np.array(points_xz)
+
+    return np.column_stack([xz[:, 0], np.full(len(xz), front[1]), xz[:, 1]])
 
 
 def _circle_points_mm(center_mm, radius_mm: float, n_points: int = 24):
@@ -273,7 +351,94 @@ def _make_circle_sketch(model, center_mm, radius_mm: float) -> str:
     return _make_spline_sketch(model, _circle_points_mm(center_mm, radius_mm))
 
 
-def _loft_profiles(model, first_sketch: str, second_sketch: str, merge: bool = True):
+def _datum_plane_at(model, offset_mm: float) -> str:
+    """Name of a datum plane parallel to the Right Plane at this span offset.
+
+    Offset 0 reuses the Right Plane itself. Positive offsets move along
+    positive global Y (verified live on SW 2025).
+    """
+    if abs(float(offset_mm)) < 1e-9:
+        return RIB_BASE_PLANE
+    before = _feature_map(model)
+    extension = _wrap(model.Extension, "IModelDocExtension")
+    feature_mgr = _wrap(model.FeatureManager, "IFeatureManager")
+    model.ClearSelection2(True)
+    ok = extension.SelectByID2(RIB_BASE_PLANE, "PLANE", 0, 0, 0, False, 0, None, 0)
+    if not ok:
+        raise SolidWorksError(f"Could not select base plane {RIB_BASE_PLANE!r}.")
+    feat = feature_mgr.InsertRefPlane(8, float(offset_mm) / _MM_PER_M, 0, 0.0, 0, 0.0)
+    model.ClearSelection2(True)
+    if feat is None:
+        raise SolidWorksError(f"InsertRefPlane failed for offset {offset_mm} mm.")
+    try:
+        model.ForceRebuild3(False)
+    except Exception:
+        pass
+    name = _await_new_sketch(model, before)
+    if name is None:
+        raise SolidWorksError(f"Datum plane at offset {offset_mm} mm never appeared.")
+    return name
+
+
+def _make_rib_sketch(model, plane_name: str, section_points_mm,
+                     slot_point_sets=(), max_points: int = PROFILE_MAX_POINTS) -> str:
+    """2D rib sketch on a datum plane: airfoil outline plus spar slot loops.
+
+    The airfoil outline is one closed spline and each slot is one closed
+    spline inside it, so the extrude that follows gets the spar holes for
+    free, exactly as a laser profile would cut them.
+    """
+    before = _feature_map(model)
+    sketch_mgr = _wrap(model.SketchManager, "ISketchManager")
+    extension = _wrap(model.Extension, "IModelDocExtension")
+    model.ClearSelection2(True)
+    ok = extension.SelectByID2(plane_name, "PLANE", 0, 0, 0, False, 0, None, 0)
+    if not ok:
+        raise SolidWorksError(f"Could not select rib datum plane {plane_name!r}.")
+    sketch_mgr.InsertSketch(True)
+    try:
+        segment = sketch_mgr.CreateSpline2(
+            _spline_variant(_sketch_spline_data_m(section_points_mm, max_points)), False
+        )
+        if segment is None:
+            raise SolidWorksError("CreateSpline2 returned None for the rib outline.")
+        for slot_points in slot_point_sets:
+            segment = sketch_mgr.CreateSpline2(
+                _spline_variant(_sketch_spline_data_m(slot_points, None)), False
+            )
+            if segment is None:
+                raise SolidWorksError("CreateSpline2 returned None for a spar slot.")
+    finally:
+        sketch_mgr.InsertSketch(True)
+    name = _await_new_sketch(model, before)
+    if name is None:
+        raise SolidWorksError("New rib sketch did not appear in the feature tree.")
+    return name
+
+
+def _extrude_sketch(model, sketch_name: str, depth_mm: float):
+    """Base-extrude a sketch along its plane normal. Returns the feature."""
+    depth = float(depth_mm)
+    if depth <= 0:
+        raise ValueError("Extrude depth must be greater than zero.")
+    extension = _wrap(model.Extension, "IModelDocExtension")
+    feature_mgr = _wrap(model.FeatureManager, "IFeatureManager")
+    model.ClearSelection2(True)
+    ok = extension.SelectByID2(sketch_name, "SKETCH", 0, 0, 0, False, 0, None, 0)
+    if not ok:
+        raise SolidWorksError(f"Could not select sketch {sketch_name!r} for extrusion.")
+    feat = feature_mgr.FeatureExtrusion2(
+        True, False, False, 0, 0, depth / _MM_PER_M, 0.0,
+        False, False, False, False, 0.0, 0.0,
+        False, False, False, False, False, False, True, 0, 0.0, False,
+    )
+    model.ClearSelection2(True)
+    if feat is None:
+        raise SolidWorksError(f"Extrusion of sketch {sketch_name!r} failed.")
+    return feat
+
+
+def _loft_profiles(model, first_sketch: str, second_sketch: str, merge: bool = False):
     """Loft a solid between two sketches selected by name."""
     model.ClearSelection2(True)
     extension = _wrap(model.Extension, "IModelDocExtension")
@@ -304,6 +469,76 @@ def _loft_profiles(model, first_sketch: str, second_sketch: str, merge: bool = T
             f"Loft between {first_sketch!r} and {second_sketch!r} failed."
         )
     return feat
+
+
+def _body_names(model) -> list:
+    """Names of the solid bodies currently in the part, in body order."""
+    part = _wrap(model, "IPartDoc")
+    names = []
+    try:
+        bodies = part.GetBodies2(0, False)
+    except Exception:
+        return names
+    for raw in bodies or []:
+        body = _wrap(raw, "IBody2")
+        name = getattr(body, "Name", None)
+        if name:
+            names.append(str(name))
+    return names
+
+
+def _await_new_body(model, before_names: list):
+    """Name of the body added since `before_names`, tolerating rebuild lag."""
+    for _ in range(6):
+        new = [n for n in _body_names(model) if n not in before_names]
+        if new:
+            return new[-1]
+        try:
+            model.ForceRebuild3(False)
+        except Exception:
+            pass
+        time.sleep(0.2)
+    return None
+
+
+def _material_database() -> str:
+    for candidate in _MATERIAL_DB_CANDIDATES:
+        if Path(candidate).exists():
+            return candidate
+    return _MATERIAL_DB_CANDIDATES[0]
+
+
+def _set_body_material(model, body_name: str, material_name: str) -> bool:
+    """Assign a named library material to one body. True on success."""
+    part = _wrap(model, "IPartDoc")
+    try:
+        bodies = part.GetBodies2(0, False)
+    except Exception:
+        return False
+    for raw in bodies or []:
+        body = _wrap(raw, "IBody2")
+        if str(getattr(body, "Name", "")) == body_name:
+            try:
+                # The body must be selected first or the assignment silently
+                # does not stick on SW 2025, even though it returns 1.
+                body.Select2(False, None)
+                result = body.SetMaterialProperty(
+                    "Default", _material_database(), material_name
+                )
+            except Exception:
+                return False
+            finally:
+                model.ClearSelection2(True)
+            return result == 1 or result is True
+    return False
+
+
+def _set_feature_transparency(feature, transparency: float = SKIN_TRANSPARENCY):
+    """Tint a feature semi-transparent. Values are [R, G, B, Ambient,
+    Diffuse, Specular, Shininess, Transparency, Emission]."""
+    feat = _wrap(feature, "IFeature")
+    values = [0.55, 0.65, 0.85, 0.5, 0.7, 0.4, 0.3, float(transparency), 0.0]
+    feat.SetMaterialPropertyValues2(_spline_variant(values), 2, "")  # 2 = all configurations
 
 
 class SolidWorksSession:
@@ -374,7 +609,11 @@ class SolidWorksSession:
 
 def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
                     structure: StructureLayout, status_cb=None):
-    """Build the wing in SolidWorks: skin loft, rib lofts, spar lofts.
+    """Build the wing in SolidWorks: skin loft, rib base extrudes, spar lofts.
+
+    Nothing is merged: the skin, every rib, and every spar stay their own
+    solid bodies in the part.
+
 
     status_cb: optional callable(str) for progress messages, so the GUI can
     show what is happening (SolidWorks API calls can take a while).
@@ -395,10 +634,14 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
     report("Building the skin loft (root and tip sections)...")
     root_sketch = _make_spline_sketch(model, geometry.station_at(0.0).points_3d)
     tip_sketch = _make_spline_sketch(model, geometry.station_at(semi).points_3d)
-    _loft_profiles(model, root_sketch, tip_sketch, merge=True)
+    skin_feature = _loft_profiles(model, root_sketch, tip_sketch, merge=False)
+    try:
+        _set_feature_transparency(skin_feature)
+    except Exception as exc:
+        report(f"  warning: could not set skin transparency ({exc})")
     report("Skin loft done.")
 
-    report("Building ribs...")
+    report("Building ribs (base extrudes with spar slots)...")
     thickness = float(structure.p.rib_thickness)
     rib_ys = [float(y) for y in structure.rib_positions()]
     for i, y in enumerate(rib_ys):
@@ -409,9 +652,28 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
         y0 = max(0.0, min(y0, y1))
         if y1 - y0 < 0.05:
             continue
-        first = _make_spline_sketch(model, geometry.station_at(y0).points_3d)
-        second = _make_spline_sketch(model, geometry.station_at(y1).points_3d)
-        _loft_profiles(model, first, second, merge=True)
+
+        slots = []
+        for spar in structure.p.spars:
+            center_front = geometry.spar_center_3d(
+                structure.spar_fraction_at(spar, y0), y0
+            )
+            center_back = geometry.spar_center_3d(
+                structure.spar_fraction_at(spar, y1), y1
+            )
+            slots.append(_slot_points_mm(
+                center_front, center_back, float(spar.diameter) / 2.0
+            ))
+
+        plane_name = _datum_plane_at(model, y0)
+        sketch_name = _make_rib_sketch(
+            model, plane_name, geometry.station_at(y0).points_3d, slots
+        )
+        bodies_before = _body_names(model)
+        _extrude_sketch(model, sketch_name, y1 - y0)
+        body_name = _await_new_body(model, bodies_before)
+        if body_name is not None and not _set_body_material(model, body_name, RIB_MATERIAL):
+            report(f"  warning: could not set {RIB_MATERIAL} material on rib {i + 1}")
         report(f"  rib {i + 1}/{len(rib_ys)} done")
 
     report("Building spars...")
@@ -423,7 +685,11 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
         radius = float(spar.diameter) / 2.0
         first = _make_circle_sketch(model, root_center, radius)
         second = _make_circle_sketch(model, tip_center, radius)
-        _loft_profiles(model, first, second, merge=True)
+        bodies_before = _body_names(model)
+        _loft_profiles(model, first, second, merge=False)
+        body_name = _await_new_body(model, bodies_before)
+        if body_name is not None and not _set_body_material(model, body_name, SPAR_MATERIAL):
+            report(f"  warning: could not set {SPAR_MATERIAL} material on spar {i + 1}")
         report(f"  spar {i + 1}/{len(structure.p.spars)} done")
 
     try:
