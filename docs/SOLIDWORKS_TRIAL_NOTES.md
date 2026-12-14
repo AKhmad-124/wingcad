@@ -26,8 +26,8 @@ Nothing is merged. The part holds 11 separate solid bodies:
 - Skin: one loft (`Loft1`) between root and tip 3D sketches, semi-transparent.
 - Ribs: 8 base extrudes (`Boss-Extrude1` to `Boss-Extrude8`), material Pine.
   Each rib sketch is the airfoil outline plus obround spar slots.
-- Spars: 2 lofts (`Loft2`, `Loft3`), material Alumina, each lofted through
-  circle profiles at every rib station (8 profiles per spar).
+- Spars: 2 lofts (`Loft2`, `Loft3`), material Alumina, each one continuous
+  straight cylinder (2 profiles perpendicular to the spar axis).
 
 ## COM binding: use early-bound wrappers
 
@@ -133,6 +133,37 @@ both fixed:
    says keep it at 1 mm so spars slide in easily). That is 0.5 mm radial
    clearance. Numeric check over all ribs: minimum radial clearance
    0.494 mm.
+
+### Correction: the spar itself must be one straight cylinder
+
+The first fix for the bug above lofted the spar through a profile at
+every rib station. That kills the interference, but the spar surface is
+then piecewise between stations, which is not how a real spar exists.
+A real spar is one continuous straight tube. Current design:
+
+- Spar: two circular profiles in planes **perpendicular to the spar
+  axis** at the root and tip centers, lofted into one true cylinder
+  (`_cylinder_circle_points_mm`). Congruent circles with the same basis
+  orientation loft into a genuine circular cylinder.
+- Slots: computed from the same straight axis (`_spar_axis_point` lerp
+  between root and tip centers), not from the curved mid-thickness path.
+  A cylinder section through a rib plane is an ellipse (semi-major
+  `r / cos(theta)`, theta = axis tilt from span, about 5.7 degrees for
+  the front spar on the default example, so 3.015 mm vs radius 3 mm).
+  The capsule slot around the axis segment contains that ellipse with
+  margin: numeric minimum radial clearance **0.485 mm** over all ribs
+  at 1 mm hole clearance.
+- Lesson: when the spar model changes, recompute the slot centers from
+  the spar model actually built. Slots and spar must share one axis
+  definition (`spar_axes` in `build_wing_part`).
+- GUI verification (2026-12-14): the AutoWing GUI "Send to SolidWorks"
+  path built the same wing end to end (worker thread with COM init and
+  queued status). All 16 rib-spar pairs again report no interference.
+  One lag to expect: immediately after the GUI thread reports success,
+  `GetBodies2` can list only some bodies until the next rebuild finishes.
+  `ForceRebuild3(False)` then shows all 11 bodies with feature error 0.
+  Do not treat a short body list right after a GUI send as a failed build
+  without rebuilding and rechecking.
 
 Slot geometry: the slot is a capsule around the segment from
 `spar_center_3d` at the rib front face to the same at the back face,

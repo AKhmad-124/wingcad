@@ -18,13 +18,14 @@ Construction approach (see README for the full rationale):
   Spar holes are obround slots in the rib sketch (see `_slot_points_mm`):
   a laser cuts with vertical walls, so the slot must contain the tilted
   spar footprint at every depth through the rib, not just at one face.
-- Each spar is a loft through circle profiles at every rib station. The
-  centers come from `WingGeometry.spar_center_3d`, so the spar follows the
-  local mid-thickness line along the whole span. A root-to-tip two-profile
-  loft is NOT enough: its straight centerline deviates from the true
-  spar path by up to about 2 mm mid-span on the default example, which
-  pushed the spar into the ribs. Station profiles at each rib keep the
-  deviation at the ribs at zero by construction.
+- Each spar is ONE continuous straight cylinder: a loft between two
+  circular profiles in planes perpendicular to the spar axis at the root
+  and tip centers (`WingGeometry.spar_center_3d` at the ends). A real
+  spar is a straight tube, so the rib slots are computed from this same
+  straight axis (see `_spar_axis_point`), not from the curved
+  mid-thickness path. An earlier station-by-station spar loft followed
+  the curved path but was effectively segmented, which does not match
+  a real straight spar.
 - Materials: spars are Alumina, ribs are Pine (SolidWorks material
   library), skin is transparent-tinted (appearance only, no material yet).
 
@@ -299,6 +300,50 @@ def _circle_points_mm(center_mm, radius_mm: float, n_points: int = 24):
         center[2] + radius * np.sin(t),
     ])
     return points
+
+
+def _spar_axis_point(root_center_mm, tip_center_mm, y_mm: float):
+    """Point on the straight spar axis at span position y (mm).
+
+    The spar is one straight cylinder between its root and tip centers, so
+    every rib slot is centered on this axis. Interpolating by the y
+    coordinate keeps the point exactly on the root-to-tip line.
+    """
+    root = np.asarray(root_center_mm, dtype=float)
+    tip = np.asarray(tip_center_mm, dtype=float)
+    if root.shape != (3,) or tip.shape != (3,):
+        raise ValueError("Spar axis centers must be 3-vectors.")
+    span = tip[1] - root[1]
+    if span == 0:
+        raise ValueError("Spar axis is perpendicular to the span direction.")
+    s = (float(y_mm) - root[1]) / span
+    return root + s * (tip - root)
+
+
+def _cylinder_circle_points_mm(center_mm, axis_dir_mm, radius_mm: float, n_points: int = 24):
+    """Points on a circle of `radius_mm` around `center_mm`, in the plane
+    perpendicular to `axis_dir_mm`. Lofting two of these (same axis, same
+    basis orientation) gives a true circular cylinder, not an oblique one.
+    """
+    center = np.asarray(center_mm, dtype=float)
+    axis = np.asarray(axis_dir_mm, dtype=float)
+    if center.shape != (3,) or axis.shape != (3,):
+        raise ValueError("Cylinder center and axis must be 3-vectors.")
+    radius = float(radius_mm)
+    if radius <= 0:
+        raise ValueError("Cylinder radius must be greater than zero.")
+    axis_norm = float(np.linalg.norm(axis))
+    if axis_norm == 0:
+        raise ValueError("Cylinder axis must be non-zero.")
+    if n_points < 8:
+        raise ValueError("A cylinder profile needs at least 8 points.")
+    a = axis / axis_norm
+    helper = np.array([1.0, 0.0, 0.0]) if abs(a[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    e1 = np.cross(a, helper)
+    e1 = e1 / np.linalg.norm(e1)
+    e2 = np.cross(a, e1)
+    t = np.linspace(0.0, 2.0 * np.pi, n_points, endpoint=False)
+    return center + radius * (np.cos(t)[:, None] * e1 + np.sin(t)[:, None] * e2)
 
 
 def _newest_feature_name(before: dict, after: dict):
@@ -668,6 +713,15 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
         report(f"  warning: could not set skin transparency ({exc})")
     report("Skin loft done.")
 
+    # One straight axis per spar, root center to tip center. Both the spar
+    # cylinder and every rib slot are built from this same axis, so they
+    # agree by construction.
+    spar_axes = []
+    for spar in structure.p.spars:
+        root_center = geometry.spar_center_3d(structure.spar_fraction_at(spar, 0.0), 0.0)
+        tip_center = geometry.spar_center_3d(structure.spar_fraction_at(spar, semi), semi)
+        spar_axes.append((root_center, tip_center))
+
     report("Building ribs (base extrudes with spar slots)...")
     thickness = float(structure.p.rib_thickness)
     rib_ys = [float(y) for y in structure.rib_positions()]
@@ -681,13 +735,9 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
             continue
 
         slots = []
-        for spar in structure.p.spars:
-            center_front = geometry.spar_center_3d(
-                structure.spar_fraction_at(spar, y0), y0
-            )
-            center_back = geometry.spar_center_3d(
-                structure.spar_fraction_at(spar, y1), y1
-            )
+        for spar, (axis_root, axis_tip) in zip(structure.p.spars, spar_axes):
+            center_front = _spar_axis_point(axis_root, axis_tip, y0)
+            center_back = _spar_axis_point(axis_root, axis_tip, y1)
             slots.append(_slot_points_mm(
                 center_front, center_back,
                 _spar_slot_radius(spar.diameter, spar_hole_clearance_mm),
@@ -704,21 +754,21 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
             report(f"  warning: could not set {RIB_MATERIAL} material on rib {i + 1}")
         report(f"  rib {i + 1}/{len(rib_ys)} done")
 
-    report("Building spars...")
-    for i, spar in enumerate(structure.p.spars):
+    report("Building spars (one continuous cylinder per spar)...")
+    for i, (spar, (axis_root, axis_tip)) in enumerate(zip(structure.p.spars, spar_axes)):
         radius = float(spar.diameter) / 2.0
-        # One circle profile per rib station. A single root-to-tip loft
-        # would cut the corner on the curved spar_center path and drift
-        # into the rib slots mid-span (measured up to about 2 mm on the
-        # default example). At the ribs themselves the multi-profile loft
-        # passes exactly through the slot centers by construction.
-        station_ys = sorted({0.0, semi} | {float(y) for y in structure.rib_positions()})
-        profile_names = []
-        for y in station_ys:
-            center = geometry.spar_center_3d(structure.spar_fraction_at(spar, y), y)
-            profile_names.append(_make_circle_sketch(model, center, radius))
+        axis = np.asarray(axis_tip, dtype=float) - np.asarray(axis_root, dtype=float)
+        # Two circular profiles in planes perpendicular to the axis. Lofting
+        # congruent circles along a straight line gives one true cylinder:
+        # continuous, straight, and exactly the part a real spar tube is.
+        first = _make_spline_sketch(
+            model, _cylinder_circle_points_mm(axis_root, axis, radius)
+        )
+        second = _make_spline_sketch(
+            model, _cylinder_circle_points_mm(axis_tip, axis, radius)
+        )
         bodies_before = _body_names(model)
-        _loft_profiles(model, *profile_names, merge=False)
+        _loft_profiles(model, first, second, merge=False)
         body_name = _await_new_body(model, bodies_before)
         if body_name is not None and not _set_body_material(model, body_name, SPAR_MATERIAL):
             report(f"  warning: could not set {SPAR_MATERIAL} material on spar {i + 1}")

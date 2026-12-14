@@ -4,6 +4,7 @@ import pytest
 from cad.solidworks_api import (
     SolidWorksError,
     _circle_points_mm,
+    _cylinder_circle_points_mm,
     _extrude_sketch,
     _loft_profiles,
     _make_circle_sketch,
@@ -12,6 +13,7 @@ from cad.solidworks_api import (
     _newest_feature_name,
     _sketch_spline_data_m,
     _slot_points_mm,
+    _spar_axis_point,
     _spar_slot_radius,
     _spline_point_data_m,
     is_available,
@@ -106,6 +108,26 @@ def test_slot_points_zero_drift_is_a_circle():
 def test_slot_points_reject_non_positive_radius():
     with pytest.raises(ValueError):
         _slot_points_mm([0, 0, 0], [0, 3, 0], 0.0)
+
+
+def test_spar_axis_point_interpolates_by_span():
+    root = np.array([0.0, 0.0, 0.0])
+    tip = np.array([100.0, 600.0, 50.0])
+
+    assert _spar_axis_point(root, tip, 0.0) == pytest.approx(root)
+    assert _spar_axis_point(root, tip, 600.0) == pytest.approx(tip)
+    assert _spar_axis_point(root, tip, 300.0) == pytest.approx([50.0, 300.0, 25.0])
+
+
+def test_cylinder_circle_points_are_perpendicular_to_axis():
+    center = np.array([10.0, 20.0, 30.0])
+    axis = np.array([30.0, 600.0, 18.0])
+    points = _cylinder_circle_points_mm(center, axis, radius_mm=3.0, n_points=24)
+
+    assert points.shape == (24, 3)
+    offsets = points - center
+    assert np.allclose(np.linalg.norm(offsets, axis=1), 3.0)
+    assert np.allclose(offsets @ (axis / np.linalg.norm(axis)), 0.0, atol=1e-9)
 
 
 def test_spar_slot_radius_adds_half_clearance_each_side():
