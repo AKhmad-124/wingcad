@@ -224,6 +224,22 @@ fixed build all 16 rib-spar pairs return False. The IModeler comes from
 - Reading material with `GetMaterialUserName`: empty even when a library
   material is correctly assigned.
 
+## GUI bug: tip section missing after resize (fixed)
+
+Symptom: on the Tolerances tab after resizing the window, only the root
+section was visible and the tip section was clipped off the right edge
+(only its tick labels peeking in). Cause: the custom tolerance-figure
+resize handler called `fig.set_size_inches(...)` but never resized the
+Tk photo backing the canvas. The figure bitmap stayed sized for the old
+widget while the figure layout assumed the new size, so the right
+subplot fell outside the visible canvas. Fix: delegate to
+`tol_canvas.resize(event)`, which updates figure size and photo size
+together, then `tight_layout`. Guard tiny events (hidden tab reports
+1x1). Regression test:
+`test_tolerance_sections_stay_inside_canvas_after_resize` in
+`tests/test_gui.py`. Lesson: never resize a TkAgg figure by hand; always
+go through the canvas resize method.
+
 ## Remaining work
 
 - Physical fit test: cut one rib with the 1 mm slot and slide a real spar

@@ -140,7 +140,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-The suite currently has 199 tests: 183 core/viz/CAD helpers and 16 GUI.
+The suite currently has 200 tests: 183 core/viz/CAD helpers and 17 GUI.
 
 Coverage highlights:
 

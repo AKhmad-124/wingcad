@@ -92,6 +92,30 @@ def test_tolerances_tab_draws_root_and_tip_sections(window):
     assert len(window.ax_tol_tip.lines) >= expected_lines
 
 
+def test_tolerance_sections_stay_inside_canvas_after_resize(window):
+    window.notebook.select(1)
+    try:
+        window.geometry("1700x950")
+        window.update_idletasks()
+        window.update()
+        window._refresh_preview()
+        window.update_idletasks()
+
+        for ax in (window.ax_tol_root, window.ax_tol_tip):
+            pos = ax.get_position()
+            assert pos.x0 >= 0.0
+            assert pos.x1 <= 1.0
+            assert pos.width > 0.25
+
+        canvas_w = window.tol_canvas.get_tk_widget().winfo_width()
+        photo_w = window.tol_canvas._tkphoto.width()
+        assert photo_w <= canvas_w + 2
+    finally:
+        window.geometry("1350x760")
+        window.notebook.select(0)
+        window.update_idletasks()
+
+
 def test_tolerance_tags_color_text_without_row_background(window):
     for tag in ("warning", "error"):
         options = window.tol_tree.tag_configure(tag)

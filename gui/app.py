@@ -282,9 +282,15 @@ class AutoWingApp(tk.Tk):
         widget = self.tol_canvas.get_tk_widget()
 
         def on_resize(event):
-            fig = self.tol_fig
-            fig.set_size_inches(event.width / fig.dpi, event.height / fig.dpi)
-            fig.tight_layout()
+            # Delegate to the canvas resize, which updates both the figure
+            # size and the Tk photo size. Setting the figure size alone
+            # (the old handler) left the photo sized for the old widget,
+            # so the right-hand subplot was clipped outside the canvas
+            # after a window resize (tip section missing bug).
+            if event.width < 50 or event.height < 50:
+                return
+            self.tol_canvas.resize(event)
+            self.tol_fig.tight_layout()
             self.tol_canvas.draw_idle()
 
         widget.bind("<Configure>", on_resize)
