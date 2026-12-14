@@ -74,12 +74,13 @@ anything above this is easy to fit and assemble.
   rib spacing, spar count, and an overall tolerance status
 - Done: 3D preview uses a fixed 5x thickness vertical scale and a reset button
   restores the original isometric view
-- In progress: SolidWorks automation (`cad/solidworks_api.py`). Connection and
-  3D sketch scaffolding is in place. The actual **Loft** (root+tip sections
-  only, a loft is one feature) and rib/spar **cut-extrude** feature calls are
-  stubbed with TODOs. Those COM call signatures need to be confirmed
-  against your installed SolidWorks version using the Macro Recorder
-  (Tools > Macro > Record) before they are wired in for real
+- Done (trial branch `solidworks_trial`): SolidWorks automation
+  (`cad/solidworks_api.py`) builds the wing in SolidWorks 2025: skin loft
+  between root and tip 3D sketches, one loft slab per rib, and one lofted
+  spar per spar, all fused into a single solid. Verified live with
+  `python cad/trial_solidworks.py` (revision 33.3.0, one solid body,
+  bounding box 300 x 600 x 58 mm for the default example). Spar holes in
+  the ribs are the remaining CAD step (see below)
 - Planned: `.exe` packaging via PyInstaller: the script is ready (`build_exe.bat`),
   needs to be run on a Windows machine with SolidWorks + pywin32 installed
 
@@ -96,6 +97,7 @@ wingcad/
     plots.py        matplotlib preview drawing functions
   cad/
     solidworks_api.py  SolidWorks COM automation (Windows + SolidWorks only)
+    trial_solidworks.py  builds the default wing in SolidWorks and saves it
   gui/
     app.py          Tkinter app: parameter form + Preview/Tolerances/Summary tabs
   docs/
@@ -105,6 +107,7 @@ wingcad/
     test_core.py      pytest unit tests for the original math
     test_features.py  clearance, taper, and summary math tests
     test_gui.py       headless Tk tests for the tab/field behavior
+    test_cad.py       CAD helper tests with fake COM objects (no SolidWorks needed)
   main.py            entry point
   requirements.txt
   build_exe.bat      PyInstaller packaging script (run on Windows)
@@ -132,7 +135,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-The suite currently has 174 tests: 158 core/viz and 16 GUI.
+The suite currently has 187 tests: 171 core/viz/CAD helpers and 16 GUI.
 
 Coverage highlights:
 
@@ -142,6 +145,9 @@ Coverage highlights:
 - Taper ratios 0.25-1.5, sweep 0-8 deg, dihedral 0-8 deg, twist -5 to +4 deg
 - Spar diameters 4-9.5 mm in geometry tests, plus 1-1000 mm validation cases
 - Clearance thresholds 0-100 mm, rib counts 1-8, and the invalid-input paths
+- CAD wiring (spline point data, loft selection, sketch creation) tested
+  headlessly with fake COM objects; the live SolidWorks 2025 trial build in
+  `cad/trial_solidworks.py` covers the real COM calls
 
 ## Building the .exe
 
@@ -156,23 +162,22 @@ required for the end user.
 
 ## Next steps to finish the SolidWorks layer
 
-1. Open SolidWorks, `Tools > Macro > Record`, manually build one wing
-   station's 3D sketch + a two-section loft + one rib cut, stop recording,
-   and read the generated VBA. That gives the exact method names/argument
-   order for your SolidWorks version.
-2. Port those calls into `build_wing_part()` in `cad/solidworks_api.py`,
-   replacing the `# TODO` blocks.
-3. Re-run with a real SolidWorks instance and iterate.
+1. Decide the spar hole method below and cut the spar holes through the
+   ribs. The trial build fuses the spar solids through the ribs, so it
+   proves the geometry and the API path but is not yet manufacturable.
+2. Test the GUI "Send to SolidWorks" button end to end on SolidWorks 2025.
+3. Add rib DXF export from the flat rib faces (never from a drawing view
+   with hidden lines; see the note at the end of this section).
 
 ### Construction method (decided)
 
-- **Ribs**: each rib is its own base-extrude (sketch airfoil at that
-  station -> extrude by `rib_thickness`), not cut from a single loft.
+- **Ribs**: each rib is its own slab feature (airfoil sketches at the rib
+  faces, `rib_thickness` apart; the trial build implements this as a thin
+  loft between the two station sketches), not cut from a single skin loft.
   A loft-then-cut makes each rib geometrically dependent on the whole
   skin surface, which is a pain the moment you want to add stringer
   notches or a control-surface cutout to one specific rib. Individual
-  extrudes = each rib is a standalone body you can sketch on / cut /
-  pattern / suppress independently.
+  features keep each rib editable on its own in the feature tree.
 - **Skin**: still a loft (root -> tip, single feature), purely for the
   outer aero surface. Ribs sit inside it; the skin doesn't get cut.
 - **Spars**: pass through holes cut in each rib, real 3D cylinder swept
