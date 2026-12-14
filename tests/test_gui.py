@@ -36,6 +36,7 @@ def _reset_to_defaults(app):
     app.rib_thickness.var.set("3")
     app.warn_clearance.set(True)
     app.clearance_threshold.var.set("5")
+    app.hole_clearance.var.set("1")
 
     for row in list(app.spar_rows):
         row.destroy()
@@ -76,6 +77,7 @@ def test_tabs_are_preview_tolerances_summary(window):
 def test_tolerance_warning_defaults(window):
     assert window.warn_clearance.get() is True
     assert float(window.clearance_threshold.var.get()) == pytest.approx(5.0)
+    assert float(window.hole_clearance.var.get()) == pytest.approx(1.0)
 
 
 def test_default_example_has_no_tolerance_warnings(window):
@@ -184,6 +186,7 @@ def test_summary_has_important_wing_data(window):
     assert "Wing area" in rows
     assert "Aspect ratio" in rows
     assert "Mean chord" in rows
+    assert rows["Spar hole clearance"].startswith("1.0 mm")
     assert "Tolerance status" in rows
 
 

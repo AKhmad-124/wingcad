@@ -18,9 +18,13 @@ Construction approach (see README for the full rationale):
   Spar holes are obround slots in the rib sketch (see `_slot_points_mm`):
   a laser cuts with vertical walls, so the slot must contain the tilted
   spar footprint at every depth through the rib, not just at one face.
-- Each spar is a loft between two circles at the root and tip spar centers.
-  The centers come from `WingGeometry.spar_center_3d`, so the spar sits on
-  the local mid-thickness line, centered in the airfoil.
+- Each spar is a loft through circle profiles at every rib station. The
+  centers come from `WingGeometry.spar_center_3d`, so the spar follows the
+  local mid-thickness line along the whole span. A root-to-tip two-profile
+  loft is NOT enough: its straight centerline deviates from the true
+  spar path by up to about 2 mm mid-span on the default example, which
+  pushed the spar into the ribs. Station profiles at each rib keep the
+  deviation at the ribs at zero by construction.
 - Materials: spars are Alumina, ribs are Pine (SolidWorks material
   library), skin is transparent-tinted (appearance only, no material yet).
 
@@ -48,6 +52,7 @@ Method signatures were verified against the SolidWorks 2025 type library
 from __future__ import annotations
 
 from pathlib import Path
+import math
 import time
 
 import numpy as np
@@ -253,6 +258,25 @@ def _slot_points_mm(center_front_mm, center_back_mm, radius_mm: float,
     return np.column_stack([xz[:, 0], np.full(len(xz), front[1]), xz[:, 1]])
 
 
+def _spar_slot_radius(spar_diameter_mm: float, hole_clearance_mm: float = 1.0) -> float:
+    """Slot radius for one spar hole: spar radius plus half the clearance.
+
+    `hole_clearance_mm` is added to the spar DIAMETER (default 1 mm), so
+    the slot runs with 0.5 mm of radial clearance around the spar. That
+    margin absorbs spline approximation, laser kerf, and the small drift
+    between the spar loft and the true center path inside one rib. A
+    zero-clearance slot touches the spar everywhere by construction and
+    shows up as interference slivers in SolidWorks.
+    """
+    diameter = float(spar_diameter_mm)
+    clearance = float(hole_clearance_mm)
+    if not math.isfinite(diameter) or diameter <= 0:
+        raise ValueError("Spar diameter must be a finite number greater than zero.")
+    if not math.isfinite(clearance) or clearance < 0:
+        raise ValueError("Spar hole clearance must be a finite number >= 0.")
+    return (diameter + clearance) / 2.0
+
+
 def _circle_points_mm(center_mm, radius_mm: float, n_points: int = 24):
     """Points on a spar circle in the plane y = center span position.
 
@@ -438,22 +462,22 @@ def _extrude_sketch(model, sketch_name: str, depth_mm: float):
     return feat
 
 
-def _loft_profiles(model, first_sketch: str, second_sketch: str, merge: bool = False):
-    """Loft a solid between two sketches selected by name."""
+def _loft_profiles(model, *sketch_names: str, merge: bool = False):
+    """Loft a solid through two or more sketches selected by name, in order."""
+    if len(sketch_names) < 2:
+        raise ValueError("A loft needs at least two profile sketches.")
     model.ClearSelection2(True)
     extension = _wrap(model.Extension, "IModelDocExtension")
-    # Both profiles take mark 1 on SolidWorks 2025 (verified live). The
+    # Every profile takes mark 1 on SolidWorks 2025 (verified live). The
     # 0-then-1 marks seen in older macro recordings return no feature.
-    ok_first = extension.SelectByID2(
-        first_sketch, "SKETCH", 0, 0, 0, False, 1, None, 0
-    )
-    ok_second = extension.SelectByID2(
-        second_sketch, "SKETCH", 0, 0, 0, True, 1, None, 0
-    )
-    if not (ok_first and ok_second):
+    results = []
+    for i, name in enumerate(sketch_names):
+        results.append(extension.SelectByID2(
+            name, "SKETCH", 0, 0, 0, i > 0, 1, None, 0
+        ))
+    if not all(results):
         raise SolidWorksError(
-            f"Could not select loft profiles {first_sketch!r} and "
-            f"{second_sketch!r} (results: {ok_first}, {ok_second})."
+            f"Could not select loft profiles {sketch_names!r} (results: {results})."
         )
     feature_mgr = _wrap(model.FeatureManager, "IFeatureManager")
     # UseFeatScope stays False: with True and an empty body selection the
@@ -465,9 +489,7 @@ def _loft_profiles(model, first_sketch: str, second_sketch: str, merge: bool = F
     )
     model.ClearSelection2(True)
     if feat is None:
-        raise SolidWorksError(
-            f"Loft between {first_sketch!r} and {second_sketch!r} failed."
-        )
+        raise SolidWorksError(f"Loft through profiles {sketch_names!r} failed.")
     return feat
 
 
@@ -608,11 +630,16 @@ class SolidWorksSession:
 
 
 def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
-                    structure: StructureLayout, status_cb=None):
+                    structure: StructureLayout, status_cb=None,
+                    spar_hole_clearance_mm: float = 1.0):
     """Build the wing in SolidWorks: skin loft, rib base extrudes, spar lofts.
 
     Nothing is merged: the skin, every rib, and every spar stay their own
     solid bodies in the part.
+
+    spar_hole_clearance_mm is added to each spar diameter to size the
+    obround slots in the ribs (default 1 mm, so 0.5 mm radial clearance).
+    Keep it at 1 mm so real spars slide through the slots easily.
 
 
     status_cb: optional callable(str) for progress messages, so the GUI can
@@ -662,7 +689,8 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
                 structure.spar_fraction_at(spar, y1), y1
             )
             slots.append(_slot_points_mm(
-                center_front, center_back, float(spar.diameter) / 2.0
+                center_front, center_back,
+                _spar_slot_radius(spar.diameter, spar_hole_clearance_mm),
             ))
 
         plane_name = _datum_plane_at(model, y0)
@@ -678,15 +706,19 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
 
     report("Building spars...")
     for i, spar in enumerate(structure.p.spars):
-        frac_root = structure.spar_fraction_at(spar, 0.0)
-        frac_tip = structure.spar_fraction_at(spar, semi)
-        root_center = geometry.spar_center_3d(frac_root, 0.0)
-        tip_center = geometry.spar_center_3d(frac_tip, semi)
         radius = float(spar.diameter) / 2.0
-        first = _make_circle_sketch(model, root_center, radius)
-        second = _make_circle_sketch(model, tip_center, radius)
+        # One circle profile per rib station. A single root-to-tip loft
+        # would cut the corner on the curved spar_center path and drift
+        # into the rib slots mid-span (measured up to about 2 mm on the
+        # default example). At the ribs themselves the multi-profile loft
+        # passes exactly through the slot centers by construction.
+        station_ys = sorted({0.0, semi} | {float(y) for y in structure.rib_positions()})
+        profile_names = []
+        for y in station_ys:
+            center = geometry.spar_center_3d(structure.spar_fraction_at(spar, y), y)
+            profile_names.append(_make_circle_sketch(model, center, radius))
         bodies_before = _body_names(model)
-        _loft_profiles(model, first, second, merge=False)
+        _loft_profiles(model, *profile_names, merge=False)
         body_name = _await_new_body(model, bodies_before)
         if body_name is not None and not _set_body_material(model, body_name, SPAR_MATERIAL):
             report(f"  warning: could not set {SPAR_MATERIAL} material on spar {i + 1}")

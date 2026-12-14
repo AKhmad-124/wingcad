@@ -56,6 +56,7 @@ class AutoWingApp(tk.Tk):
         self._syncing_taper = False
         self._warn_enabled = True
         self._threshold = 5.0
+        self._hole_clearance = 1.0
 
         self._build_layout()
         self._add_spar_row(root_pct=25, tip_pct=30)   # front spar, sweeps back
@@ -231,6 +232,20 @@ class AutoWingApp(tk.Tk):
         self.clearance_threshold.entry.bind("<Return>", lambda _e: self._refresh_preview())
         ttk.Button(controls, text="Apply", command=self._refresh_preview).pack(side="left")
 
+        hole_controls = ttk.Frame(pad)
+        hole_controls.pack(fill="x", pady=(0, 8))
+        self.hole_clearance = LabeledEntry(
+            hole_controls, "Spar hole clearance added (mm)", 1.0, width=8, label_width=30
+        )
+        self.hole_clearance.pack(side="left")
+        self.hole_clearance.entry.bind("<Return>", lambda _e: self._refresh_preview())
+        ttk.Label(
+            hole_controls,
+            text="Keep at 1 mm so the spars slide in easily.",
+            foreground="#1a7f37",
+            font=("", 9, "italic"),
+        ).pack(side="left", padx=(12, 0))
+
         self.tol_status_var = tk.StringVar(value="")
         ttk.Label(pad, textvariable=self.tol_status_var, foreground="#555").pack(
             anchor="w", pady=(0, 6))
@@ -405,12 +420,17 @@ class AutoWingApp(tk.Tk):
         threshold = self.clearance_threshold.get()
         if not math.isfinite(threshold) or threshold < 0:
             raise ValueError("Warning threshold must be a finite number >= 0.")
-        return self.warn_clearance.get(), threshold
+        hole_clearance = self.hole_clearance.get()
+        if not math.isfinite(hole_clearance) or hole_clearance < 0:
+            raise ValueError("Spar hole clearance must be a finite number >= 0.")
+        return self.warn_clearance.get(), threshold, hole_clearance
 
     def _refresh_preview(self):
         try:
             wing_params, struct_params = self._read_params()
-            self._warn_enabled, self._threshold = self._read_tolerance_settings()
+            self._warn_enabled, self._threshold, self._hole_clearance = (
+                self._read_tolerance_settings()
+            )
             self._geometry = WingGeometry(wing_params)
             self._structure = StructureLayout(struct_params, self._geometry.p.semi_span())
         except Exception as exc:
@@ -519,6 +539,7 @@ class AutoWingApp(tk.Tk):
             ("Rib spacing", f"{structure.rib_spacing():.1f} mm"),
             ("Rib thickness", f"{structure.p.rib_thickness:.1f} mm"),
             ("Spars", f"{len(structure.p.spars)}"),
+            ("Spar hole clearance", f"{self._hole_clearance:.1f} mm added to spar diameter"),
             ("Tolerance status", message),
         ]
 
@@ -583,6 +604,7 @@ class AutoWingApp(tk.Tk):
                 solidworks_api.build_wing_part(
                     session, self._geometry, self._structure,
                     status_cb=queue_status,
+                    spar_hole_clearance_mm=self._hole_clearance,
                 )
                 queue_status("Wing sent to SolidWorks.")
             except Exception as exc:

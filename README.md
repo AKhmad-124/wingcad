@@ -78,11 +78,13 @@ anything above this is easy to fit and assemble.
   (`cad/solidworks_api.py`) builds the wing in SolidWorks 2025 with nothing
   merged: a semi-transparent skin loft between root and tip 3D sketches,
   one base-extruded pine rib per station with obround spar slots cut in
-  the rib sketch, and one lofted alumina spar per spar, for 11 separate
-  solid bodies. Verified live with
-  `python cad/trial_solidworks.py` (revision 33.3.0, bounding box
-  300 x 600 x 58 mm for the default example, materials read back from
-  the saved part)
+  the rib sketch (spar diameter plus 1 mm clearance by default, settable
+  in the Tolerances tab), and one multi-station lofted alumina spar per
+  spar, for 11 separate solid bodies with zero rib-spar interference.
+  Verified live with `python cad/trial_solidworks.py` (revision 33.3.0,
+  bounding box 300 x 600 x 58 mm for the default example, materials and
+  interference read back from the saved part). Hard-won API findings are
+  documented in `docs/SOLIDWORKS_TRIAL_NOTES.md`
 - Planned: `.exe` packaging via PyInstaller: the script is ready (`build_exe.bat`),
   needs to be run on a Windows machine with SolidWorks + pywin32 installed
 
@@ -105,6 +107,7 @@ wingcad/
   docs/
     capture_app.py    captures the README screenshots from the running app
     preview/          committed app screenshots
+    SOLIDWORKS_TRIAL_NOTES.md  SW 2025 API findings, failed tries, slot fix
   tests/
     test_core.py      pytest unit tests for the original math
     test_features.py  clearance, taper, and summary math tests
@@ -137,7 +140,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-The suite currently has 194 tests: 178 core/viz/CAD helpers and 16 GUI.
+The suite currently has 197 tests: 181 core/viz/CAD helpers and 16 GUI.
 
 Coverage highlights:
 
@@ -196,13 +199,18 @@ relative to the rib plane). Two candidate solutions:
 1. **Slot / obround cut (implemented in the trial build)**: since a
    laser/CNC cuts straight through with vertical walls (no chamfer), a
    plain ellipse sized for one exact depth will bind against the rod at
-   other depths. The fix is an obround slot: width = spar diameter,
-   elongated along the direction the spar's centerline drifts between
-   the rib's front face and back face (length = offset between
-   `spar_center(y_front)` and `spar_center(y_back)`), capped with
-   semicircles. This guarantees the round rod's footprint fits inside
-   the cut at every depth through the material. The slot is part of the
-   rib sketch, so the DXF profile and the 3D hole are the same shape.
+   other depths. The fix is an obround slot: width = spar diameter plus
+   a hole clearance (1 mm by default, settable in the Tolerances tab;
+   keep it at 1 mm so spars slide in easily), elongated along the
+   direction the spar's centerline drifts between the rib's front face
+   and back face (length = offset between `spar_center(y_front)` and
+   `spar_center(y_back)`), capped with semicircles. This guarantees the
+   round rod's footprint fits inside the cut at every depth through the
+   material. The slot is part of the rib sketch, so the DXF profile and
+   the 3D hole are the same shape. The spar loft runs through a profile
+   at every rib station so its centerline follows the true spar path;
+   a root-to-tip only loft drifts up to about 2 mm mid-span and cuts
+   into the slots. Details in `docs/SOLIDWORKS_TRIAL_NOTES.md`.
 2. **Boolean/extrude-cut from the real 3D spar solid**: build the actual
    tilted spar as a swept cylinder in the model, then use it directly as
    the cutting tool against each rib body (combine/subtract). SolidWorks

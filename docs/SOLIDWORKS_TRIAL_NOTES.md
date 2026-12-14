@@ -1,0 +1,203 @@
+# SolidWorks Trial Notes
+
+Hard-won findings from building the AutoWing wing live in SolidWorks 2025.
+Read this before touching `cad/solidworks_api.py` again. It records what was
+tried, what failed silently, and what actually works, so nobody has to
+rediscover it.
+
+## Environment
+
+- SolidWorks 2025 SP3, revision string `33.3.0` (type library major 33).
+- Default part template:
+  `C:\ProgramData\SolidWorks\SOLIDWORKS 2025\templates\part.prtdot`
+  (also returned by `GetUserPreferenceStringValue(8)`).
+- Material database:
+  `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\lang\english\sldmaterials\solidworks materials.sldmat`
+  contains materials named `Pine` (matid 73) and `Alumina` (matid 181).
+- Python 3.13 with pywin32. The trial runner is `cad/trial_solidworks.py`.
+  It saves `AutoWing_trial.SLDPRT` and `AutoWing_trial.STEP` to
+  `C:\Users\AKhmad\AppData\Local\Temp\opencode\` and leaves the document
+  open in SolidWorks.
+
+## Construction used by the trial build
+
+Nothing is merged. The part holds 11 separate solid bodies:
+
+- Skin: one loft (`Loft1`) between root and tip 3D sketches, semi-transparent.
+- Ribs: 8 base extrudes (`Boss-Extrude1` to `Boss-Extrude8`), material Pine.
+  Each rib sketch is the airfoil outline plus obround spar slots.
+- Spars: 2 lofts (`Loft2`, `Loft3`), material Alumina, each lofted through
+  circle profiles at every rib station (8 profiles per spar).
+
+## COM binding: use early-bound wrappers
+
+Plain late-bound `Dispatch("SldWorks.Application")` loses members against
+this COM server (`FirstFeature` raises "Member not found", `GetTitle` is a
+property not a method, and several calls silently return None).
+
+What works:
+
+- Generate the module once with makepy from `sldworks.tlb`, or let
+  `gencache.EnsureModule("{83A33D31-27C5-11CE-BFD4-00400513BB57}", 0, 33, 0)`
+  do it. Major version comes from the registered
+  `SldWorks.Application.NN` prog id.
+- `EnsureDispatch` fails here ("This COM object can not automate the
+  makepy process"). Do not use it.
+- Wrap every returned object in its generated class (`ISldWorks`,
+  `IModelDoc2`, `ISketchManager`, `IFeatureManager`, `IFeature`,
+  `IModelDocExtension`, `IPartDoc`, `IBody2`) via `cls(obj._oleobj_)`.
+  Fake objects in unit tests have no `_oleobj_` and pass through unwrapped.
+- `GetTitle` and `FeatureByName` are not reliable on the wrapped
+  `IModelDoc2` class. Iterate features with `FirstFeature`/`GetNextFeature`
+  (wrapped as `IFeature`) to find features by name instead.
+
+## Sketches
+
+- `CreateSpline2` needs a real safearray variant:
+  `VARIANT(VT_ARRAY | VT_R8, [...])`. A plain Python list fails silently
+  and returns None. This applies to 2D and 3D sketches.
+- Always clear the selection (`ClearSelection2(True)`) before
+  `Insert3DSketch`. Otherwise SolidWorks reopens the previously selected
+  sketch and the new profile lands inside it. Symptom: the second sketch
+  never appears in the feature tree.
+- Sketch names here are `3DSketch1`, `3DSketch2`, ... with no space.
+  Older recordings show `3D Sketch1`. Trust the feature tree, not memory.
+- A freshly exited sketch occasionally appears in the feature tree one
+  operation late. Detection code rebuilds and retries a few times
+  (`_await_new_sketch`, also used for datum planes and bodies).
+- Extrude does not work from 3D sketches (returns no feature). Ribs must
+  be 2D sketches on datum planes. Loft does work from 3D sketches.
+- `CreateCircle` and `CreateCircleByRadius` return None inside 3D
+  sketches. Spar profiles are splines through points on the true circle.
+- Spline point order matters. A capsule perimeter generated in the wrong
+  rotational direction crosses itself (bowtie) and `CreateSpline2`
+  returns None. Generate cap points as one continuous perimeter walk
+  (see `_slot_points_mm`).
+
+## Datum plane mapping for ribs (this template)
+
+Verified by extruding an asymmetric rectangle and reading the bounding box:
+
+- `Right Plane` is the XZ plane at y=0. This is the rib base plane.
+- Sketch local axes on a Right-Plane datum: `u = -global x`, `v = global z`.
+- A distance offset from Right Plane moves along **positive global Y**.
+- Extrude from such a sketch goes along **positive global Y**.
+- `Top Plane` here is the XY plane (normal Z, u = +Y, v = -X) and
+  `Front Plane` is YZ (normal X, u = +Y, v = +Z). Do not assume the usual
+  naming. Always probe with a bounding box before trusting a plane.
+
+Rib sketches therefore draw section point `(x, y, z)` at local `(-x, z)`.
+See `_sketch_spline_data_m`.
+
+## Loft and extrude calls
+
+- `FeatureManager.InsertProtrusionBlend2` takes 18 arguments. The working
+  call used here is:
+  `(False, False, False, 1.0, 0, 0, 1.0, 1.0, False, False, False,
+  0.0, 0.0, 0, Merge, False, False, 0)`.
+- **Selection marks for loft profiles are 1 and 1** (and 1 for every
+  additional profile). The 0-then-1 marks in older macro recordings fail
+  silently: selection reports success, the call returns None, no feature.
+- `FeatureManager.FeatureExtrusion2` takes 23 arguments. The working call
+  used here is:
+  `(True, False, False, 0, 0, DepthMeters, 0.0, False, False, False,
+  False, 0.0, 0.0, False, False, False, False, Merge, UseFeatScope,
+  True, 0, 0.0, False)`.
+- Merge behaviour (checked with a body-count probe):
+  `Merge=True` with `UseFeatScope=True` and an empty selection keeps
+  separate bodies. `Merge=True` with `UseFeatScope=False` fuses into one
+  body. The current design merges nothing (`Merge=False` everywhere), so
+  this only matters if merging is ever reintroduced.
+- Multi-profile lofts (more than 2 sketches) work with the same call,
+  selecting every profile with mark 1.
+
+## Spar path and the slot interference bug (fixed)
+
+First slotted build showed the spars intersecting the ribs. Two causes,
+both fixed:
+
+1. **Centerline mismatch (the big one).** The spar loft had only root and
+   tip profiles, so its centerline is the straight interpolation between
+   end centers. The slots were computed from `spar_center_3d`, the true
+   path through twisted, tapered sections. Measured deviation between
+   the two paths on the default example (4415/2415, 300/150, sweep 8,
+   twist -3): up to **1.97 mm** for the front spar and **1.34 mm** for
+   the rear spar at mid-span ribs. With a zero-clearance slot that is a
+   guaranteed interference sliver on one side of the slot.
+   Fix: loft each spar through circle profiles at every rib station, so
+   at the ribs the spar center is exactly the slot center by construction.
+2. **Zero clearance.** Slot width equaled spar diameter exactly, so the
+   spar touched the slot walls everywhere by construction, and spline
+   approximation made it worse. Fix: slot width = spar diameter plus a
+   clearance (default **1 mm**, GUI option in the Tolerances tab, note
+   says keep it at 1 mm so spars slide in easily). That is 0.5 mm radial
+   clearance. Numeric check over all ribs: minimum radial clearance
+   0.494 mm.
+
+Slot geometry: the slot is a capsule around the segment from
+`spar_center_3d` at the rib front face to the same at the back face,
+radius `(spar_diameter + clearance) / 2`. A tilted spar needs this shape
+because a laser cuts vertical walls; a plain ellipse is only correct at
+one depth and binds at others. See `_slot_points_mm` and
+`_spar_slot_radius`.
+
+Verification: `IModeler.CheckInterferenceBetweenTwoBodies(rib, spar, False)`
+returns a tuple whose first element is the interference flag. On the
+fixed build all 16 rib-spar pairs return False. The IModeler comes from
+`ISldWorks.GetModeler()`.
+
+## Materials and transparency
+
+- Named materials per body: `IBody2.SetMaterialProperty("Default", db, name)`
+  returns 1 (no error) **only if the body is selected first**
+  (`body.Select2(False, None)`). Without selection the call still returns
+  1 but nothing sticks. This is the nastiest silent failure found.
+- Read materials back with `GetMaterialPropertyName("Default")`, which
+  returns `(name, database)`. `GetMaterialUserName` stays empty for
+  library materials and misled us during debugging.
+- Skin transparency: `IFeature.SetMaterialPropertyValues2(values, 2, "")`
+  on the skin loft feature (2 = all configurations). Values are
+  `[R, G, B, Ambient, Diffuse, Specular, Shininess, Transparency, Emission]`;
+  transparency is index 7. Readback confirmed 0.6.
+- STEP export: `model.SaveAs3(path, 0, 2)` with a `.STEP` name works.
+  `Extension.SaveAs` with by-reference variants fails in pywin32 here
+  ("int() argument must be a string... not VARIANT"). Note `SaveAs3`
+  option 2 behaves like copy: the document path stays empty afterwards.
+
+## Session hygiene
+
+- Never exit the user's SolidWorks application. Leave the trial document
+  open on success; it is the deliverable.
+- Close scratch/probe documents in a `finally` block by title
+  (`app.CloseDoc(title)` with the typed `GetTitle()`). Failed trial runs
+  that raise mid-build will leave a partial document behind; check
+  `GetDocuments()` afterwards and close only your own untitled leftovers.
+  Documents open before a trial belong to the user. Do not touch them.
+- The SolidWorks process may restart between sessions (new PID). Always
+  re-list documents instead of assuming titles.
+
+## Failed tries worth remembering
+
+- Late-bound dispatch for everything: `FirstFeature` member-not-found,
+  spline lists returning None, `GetTitle` property confusion.
+- `gencache.EnsureDispatch`: fails on this COM object. Use `EnsureModule`
+  plus manual wrapping.
+- Extrude from 3D sketches: no feature, no error message.
+- Loft marks 0/1 and every parameter permutation around them: all silent
+  None. The marks were the bug, not the parameters.
+- Merge with feature scope on and no selection: separate bodies despite
+  `Merge=True`.
+- Slot spline with bowtie point order: `CreateSpline2` returns None.
+- Material assignment without selecting the body: returns success,
+  applies nothing.
+- Reading material with `GetMaterialUserName`: empty even when a library
+  material is correctly assigned.
+
+## Remaining work
+
+- Physical fit test: cut one rib with the 1 mm slot and slide a real spar
+  sample through it. This decides slot vs boolean-cut for good.
+- GUI "Send to SolidWorks" end-to-end test on SW 2025.
+- Rib DXF export from flat faces only (right-click face -> Export to
+  DXF/DWG). Never from a drawing view with hidden lines: front and back
+  slot loops offset from each other and read as a ghost loop.

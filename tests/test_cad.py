@@ -12,6 +12,7 @@ from cad.solidworks_api import (
     _newest_feature_name,
     _sketch_spline_data_m,
     _slot_points_mm,
+    _spar_slot_radius,
     _spline_point_data_m,
     is_available,
 )
@@ -105,6 +106,21 @@ def test_slot_points_zero_drift_is_a_circle():
 def test_slot_points_reject_non_positive_radius():
     with pytest.raises(ValueError):
         _slot_points_mm([0, 0, 0], [0, 3, 0], 0.0)
+
+
+def test_spar_slot_radius_adds_half_clearance_each_side():
+    assert _spar_slot_radius(6.0, 1.0) == pytest.approx(3.5)
+    assert _spar_slot_radius(6.0, 0.0) == pytest.approx(3.0)
+    assert _spar_slot_radius(6.0) == pytest.approx(3.5)  # default clearance 1 mm
+
+
+def test_spar_slot_radius_rejects_bad_inputs():
+    with pytest.raises(ValueError):
+        _spar_slot_radius(6.0, -0.5)
+    with pytest.raises(ValueError):
+        _spar_slot_radius(0.0, 1.0)
+    with pytest.raises(ValueError):
+        _spar_slot_radius(6.0, float("nan"))
 
 
 def test_sketch_spline_data_maps_to_datum_local_axes():
@@ -256,6 +272,16 @@ def test_loft_selects_profiles_with_marks_and_passes_18_args():
     args = model.loft_calls[0]
     assert len(args) == 18
     assert args[14] is True  # Merge
+
+
+def test_loft_supports_many_profiles_all_marked_1():
+    model = _FakeModel()
+
+    _loft_profiles(model, "SketchA", "SketchB", "SketchC", merge=False)
+
+    assert [s[2] for s in model.selections] == [False, True, True]
+    assert [s[3] for s in model.selections] == [1, 1, 1]
+    assert model.loft_calls[0][14] is False  # Merge stays off
 
 
 def test_loft_raises_when_feature_creation_fails():
