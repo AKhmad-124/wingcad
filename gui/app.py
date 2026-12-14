@@ -32,7 +32,12 @@ from core.calculations import (
     taper_ratio,
     wing_area,
 )
-from viz.plots import plot_root_tip_comparison, plot_planform, plot_wing_3d
+from viz.plots import (
+    plot_root_tip_comparison,
+    plot_planform,
+    plot_spar_section,
+    plot_wing_3d,
+)
 from cad import solidworks_api
 from gui.widgets import LabeledEntry, SparRow
 
@@ -50,7 +55,7 @@ class AutoWingApp(tk.Tk):
         self.spar_rows: list[SparRow] = []
         self._syncing_taper = False
         self._warn_enabled = True
-        self._threshold = 8.0
+        self._threshold = 5.0
 
         self._build_layout()
         self._add_spar_row(root_pct=25, tip_pct=30)   # front spar, sweeps back
@@ -101,7 +106,7 @@ class AutoWingApp(tk.Tk):
                          variable=self.same_airfoil,
                          command=self._on_same_airfoil_toggle).pack(anchor="w", pady=(2, 2))
 
-        self.naca_tip = LabeledEntry(parent, "Tip NACA code", "2408", cast=str)
+        self.naca_tip = LabeledEntry(parent, "Tip NACA code", "2415", cast=str)
         self.naca_tip.pack(anchor="w", pady=2)
 
         ttk.Separator(parent).pack(fill="x", pady=8)
@@ -179,7 +184,7 @@ class AutoWingApp(tk.Tk):
         self.ax_compare = self.fig.add_subplot(221)
         self.ax_planform = self.fig.add_subplot(223)
         self.ax_3d = self.fig.add_subplot(122, projection="3d")
-        self.fig.tight_layout()
+        self.fig.tight_layout(rect=(0.0, 0.0, 0.96, 1.0))
 
         self.canvas = FigureCanvasTkAgg(self.fig, master=parent)
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
@@ -190,9 +195,28 @@ class AutoWingApp(tk.Tk):
         pad.pack(fill="both", expand=True)
 
         ttk.Label(pad, text="Spar clearance", font=("", 12, "bold")).pack(anchor="w")
-        ttk.Label(pad, text="Local airfoil thickness minus spar diameter, split per side.\n"
-                            "Negative means the spar intersects the skin.",
-                  foreground="#555").pack(anchor="w", pady=(2, 8))
+        ttk.Label(
+            pad,
+            text=("Clearance = (local airfoil thickness - spar diameter) / 2. "
+                  "Positive means the spar fits inside the skin.\n"
+                  "Warning (yellow text): the spar fits, but one or more clearances "
+                  "are below the minimum tolerance.\n"
+                  "Error (red text): the spar is larger than the local airfoil and "
+                  "intersects the skin."),
+            foreground="#555",
+            justify="left",
+            wraplength=850,
+        ).pack(anchor="w", pady=(2, 6))
+
+        ttk.Label(
+            pad,
+            text=("Akhmad's note: 5 mm is the practical minimum clearance. "
+                  "From experience, anything above this is easy to fit and assemble."),
+            foreground="#1a7f37",
+            justify="left",
+            wraplength=850,
+            font=("", 9, "italic"),
+        ).pack(anchor="w", pady=(0, 8))
 
         controls = ttk.Frame(pad)
         controls.pack(fill="x", pady=(0, 8))
@@ -201,7 +225,7 @@ class AutoWingApp(tk.Tk):
                          variable=self.warn_clearance,
                          command=self._refresh_preview).pack(side="left")
         self.clearance_threshold = LabeledEntry(
-            controls, "Warning below (mm)", 8.0, width=8, label_width=18
+            controls, "Warning below (mm)", 5.0, width=8, label_width=18
         )
         self.clearance_threshold.pack(side="left", padx=(16, 6))
         self.clearance_threshold.entry.bind("<Return>", lambda _e: self._refresh_preview())
@@ -211,8 +235,14 @@ class AutoWingApp(tk.Tk):
         ttk.Label(pad, textvariable=self.tol_status_var, foreground="#555").pack(
             anchor="w", pady=(0, 6))
 
+        self.tol_fig = plt.Figure(figsize=(8, 2.6))
+        self.ax_tol_root = self.tol_fig.add_subplot(121)
+        self.ax_tol_tip = self.tol_fig.add_subplot(122)
+        self.tol_canvas = FigureCanvasTkAgg(self.tol_fig, master=pad)
+        self.tol_canvas.get_tk_widget().pack(fill="x", pady=(0, 8))
+
         columns = ("spar", "root_thick", "root_clear", "tip_thick", "tip_clear", "status")
-        self.tol_tree = ttk.Treeview(pad, columns=columns, show="headings", height=10)
+        self.tol_tree = ttk.Treeview(pad, columns=columns, show="headings", height=7)
         headings = {
             "spar": "Spar",
             "root_thick": "Root thickness (mm)",
@@ -224,8 +254,8 @@ class AutoWingApp(tk.Tk):
         for col in columns:
             self.tol_tree.heading(col, text=headings[col])
             self.tol_tree.column(col, width=135, anchor="center")
-        self.tol_tree.tag_configure("warning", background="#fff3cd", foreground="#7a5b00")
-        self.tol_tree.tag_configure("error", background="#f8d7da", foreground="#9b1c1c")
+        self.tol_tree.tag_configure("warning", foreground="#b58100")
+        self.tol_tree.tag_configure("error", foreground="#d1242f")
         self.tol_tree.pack(fill="both", expand=True)
 
     def _build_summary(self, parent):
@@ -376,7 +406,7 @@ class AutoWingApp(tk.Tk):
         plot_planform(self.ax_planform, self._geometry, self._structure)
         plot_wing_3d(self.ax_3d, self._geometry, self._structure,
                      show_spars=self.show_spars_3d.get())
-        self.fig.tight_layout()
+        self.fig.tight_layout(rect=(0.0, 0.0, 0.96, 1.0))
         self.canvas.draw()
 
         self._refresh_tolerances()
@@ -415,8 +445,25 @@ class AutoWingApp(tk.Tk):
                 status.value.upper(),
             ))
         self.tol_status_var.set(
-            f"{len(self.spar_rows)} spar(s): {warn_count} warning(s), {error_count} error(s)"
+            f"{len(self.spar_rows)} spar(s): {warn_count} warning(s), "
+            f"{error_count} error(s), minimum {self._threshold:.1f} mm"
         )
+        self._draw_tolerance_sections()
+
+    def _draw_tolerance_sections(self):
+        if not hasattr(self, "_geometry") or not hasattr(self, "_structure"):
+            return
+        semi = self._geometry.p.semi_span()
+        plot_spar_section(
+            self.ax_tol_root, self._geometry, self._structure, 0.0,
+            title=f"Root section ({self._geometry.p.naca_root})",
+        )
+        plot_spar_section(
+            self.ax_tol_tip, self._geometry, self._structure, semi,
+            title=f"Tip section ({self._geometry.p.naca_tip})",
+        )
+        self.tol_fig.tight_layout()
+        self.tol_canvas.draw_idle()
 
     def _tolerance_summary(self):
         rows = self._clearance_rows()
@@ -427,8 +474,8 @@ class AutoWingApp(tk.Tk):
         if warnings:
             return (
                 ClearanceStatus.WARNING,
-                f"WARNING - Spar {warnings[0] + 1} clearance is below "
-                f"{self._threshold:.1f} mm",
+                f"WARNING - {len(warnings)} spar(s) below the "
+                f"{self._threshold:.1f} mm minimum clearance",
             )
         return ClearanceStatus.OK, "OK - all clearances pass"
 

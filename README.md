@@ -5,21 +5,48 @@ preview) driving SolidWorks to build the 3D solid, ribs, and spars.
 
 ## Preview
 
-![AutoWing preview: root/tip airfoils, planform, and 3D wing](docs/preview/preview.png)
+![AutoWing app - Preview tab](docs/preview/app-preview.png)
 
-| Root vs tip airfoils | Root and tip sections with centered spars |
-|---|---|
-| ![Root vs tip airfoils](docs/preview/airfoils.png) | ![Wing sections with spars on the mid-thickness line](docs/preview/section.png) |
+The Preview tab shows the root/tip airfoil comparison, the planform with ribs
+and spar paths, and the 3D wing. The 3D view keeps a fixed 5x thickness scale
+on the vertical axis so dihedral does not flatten the drawing.
 
-| Planform with ribs and spars | 3D wing preview |
-|---|---|
-| ![Planform with ribs and spars](docs/preview/planform.png) | ![3D wing preview](docs/preview/wing_3d.png) |
+![AutoWing app - Tolerances tab](docs/preview/app-tolerances.png)
 
-Regenerate these images from the project root with:
+The Tolerances tab draws the root and tip sections with each spar centered on
+the mid-thickness line, followed by the clearance table. Warning and error
+states color the table text only, not the row.
+
+Screenshots are captured from the running app with:
 
 ```
-python docs/generate_previews.py
+python docs/capture_app.py
 ```
+
+## Tolerance checks
+
+Clearance is the material left on each side of a circular spar:
+
+```
+clearance = (local airfoil thickness - spar diameter) / 2
+```
+
+- **OK**: clearance is at or above the minimum tolerance.
+- **Warning** (yellow text): the spar fits, but one or more clearances are
+  below the minimum tolerance.
+- **Error** (red text): clearance is zero or negative, so the spar intersects
+  the skin. Errors always show.
+- The warning toggle only hides yellow warnings; errors are always listed.
+
+Default example (root chord 300 mm, tip chord 150 mm, threshold 5 mm):
+
+| Spar | Root thickness | Root clearance | Tip thickness | Tip clearance | Status |
+|---|---|---|---|---|---|
+| Spar 1 (25% / 30%) | 44.67 mm | 19.33 mm | 22.51 mm | 8.25 mm | OK |
+| Spar 2 (60% / 60%) | 34.13 mm | 14.07 mm | 17.05 mm | 5.53 mm | OK |
+
+**Akhmad's note:** 5 mm is the practical minimum clearance. From experience,
+anything above this is easy to fit and assemble.
 
 ## Status
 
@@ -40,12 +67,13 @@ python docs/generate_previews.py
   spar rows (each with a Uniform checkbox), rib controls, live preview (`gui/app.py`)
 - Done: Taper-ratio mode: enter the root chord and tip/root ratio, and the tip
   chord fills in automatically (the tip field fades while taper mode is on)
-- Done: Tolerances tab: per-spar root/tip thickness and clearance, a warning
-  threshold (default 8 mm) with an on/off toggle, and red errors for spars
-  that intersect the skin
+- Done: Tolerances tab: root/tip section drawings with centered spars,
+  per-spar thickness and clearance, a minimum clearance of 5 mm with an
+  on/off warning toggle, and red errors for spars that intersect the skin
 - Done: Summary tab: span, area, aspect ratio, mean chord, planform angles,
   rib spacing, spar count, and an overall tolerance status
-- Done: 3D preview reset button restores the original isometric view
+- Done: 3D preview uses a fixed 5x thickness vertical scale and a reset button
+  restores the original isometric view
 - In progress: SolidWorks automation (`cad/solidworks_api.py`) — connection + 3D sketch
   scaffolding is in place; the actual **Loft** (root+tip sections only — a
   loft is one feature) and rib/spar **cut-extrude** feature calls are
@@ -71,8 +99,8 @@ wingcad/
   gui/
     app.py          Tkinter app: parameter form + Preview/Tolerances/Summary tabs
   docs/
-    generate_previews.py  renders the README preview images
-    preview/              committed preview PNGs
+    capture_app.py    captures the README screenshots from the running app
+    preview/          committed app screenshots
   tests/
     test_core.py      pytest unit tests for the original math
     test_features.py  clearance, taper, and summary math tests
@@ -103,6 +131,17 @@ develop/tune the geometry and preview anywhere.
 pip install pytest
 pytest tests/ -v
 ```
+
+The suite currently has 174 tests: 158 core/viz and 16 GUI.
+
+Coverage highlights:
+
+- Airfoil codes 0012, 0008, 2412, 2408, 2415, 4412, 4415, and 23012
+- Chords 25-400 mm; spans 400-1200 mm, with full span up to 2000 mm in the
+  symmetric cases
+- Taper ratios 0.25-1.5, sweep 0-8 deg, dihedral 0-8 deg, twist -5 to +4 deg
+- Spar diameters 4-9.5 mm in geometry tests, plus 1-1000 mm validation cases
+- Clearance thresholds 0-100 mm, rib counts 1-8, and the invalid-input paths
 
 ## Building the .exe
 

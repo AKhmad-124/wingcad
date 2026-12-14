@@ -2,6 +2,7 @@ import math
 
 import numpy as np
 import pytest
+from matplotlib.figure import Figure
 
 from core.calculations import (
     ClearanceStatus,
@@ -16,6 +17,7 @@ from core.calculations import (
 from core.geometry import WingGeometry, WingParams
 from core.naca import blend_airfoils, generate, midline_at, surface_split
 from core.structure import Spar, StructureLayout, StructureParams
+from viz.plots import Z_THICKNESS_SCALE, plot_spar_section, plot_wing_3d
 
 
 # ---------- mid-thickness and spar centering ----------
@@ -279,3 +281,38 @@ def test_wing_summary_math(root, tip, span, symmetric, area, ar, mean):
 def test_rib_spacing(rib_count, semi_span, expected):
     structure = StructureLayout(StructureParams(rib_count=rib_count), semi_span)
     assert structure.rib_spacing() == pytest.approx(expected)
+
+
+# ---------- preview plot configuration ----------
+
+
+@pytest.mark.parametrize("dihedral", [0.0, 3.0, 8.0])
+def test_3d_preview_vertical_aspect_stays_at_five_times_thickness(dihedral):
+    params = WingParams(dihedral_deg=dihedral)
+    geometry = WingGeometry(params)
+    layout = StructureLayout(StructureParams(), geometry.p.semi_span())
+
+    fig = Figure()
+    ax = fig.add_subplot(111, projection="3d")
+    plot_wing_3d(ax, geometry, layout)
+
+    root_t = float(geometry.root_airfoil.y.max() - geometry.root_airfoil.y.min())
+    tip_t = float(geometry.tip_airfoil.y.max() - geometry.tip_airfoil.y.min())
+    thickness = max(root_t * params.root_chord, tip_t * params.tip_chord)
+    expected = thickness * Z_THICKNESS_SCALE
+
+    # get_box_aspect() returns a normalized triple; compare the z/chord ratio.
+    aspect = ax.get_box_aspect()
+    assert aspect[2] / aspect[1] == pytest.approx(expected / params.root_chord)
+
+
+def test_spar_section_plot_draws_airfoil_and_each_spar():
+    geometry = WingGeometry(WingParams())
+    layout = StructureLayout(StructureParams(), geometry.p.semi_span())
+
+    fig = Figure()
+    ax = fig.add_subplot(111)
+    plot_spar_section(ax, geometry, layout, 0.0, title="Root section")
+
+    assert ax.get_title() == "Root section"
+    assert len(ax.lines) == 1 + 2 * len(layout.p.spars)

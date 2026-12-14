@@ -3,6 +3,7 @@ import tkinter as tk
 import matplotlib.pyplot as plt
 import pytest
 
+from core.calculations import ClearanceStatus
 from gui.app import AutoWingApp
 
 
@@ -28,13 +29,13 @@ def _reset_to_defaults(app):
     app.dihedral.var.set("3")
     app.twist.var.set("-3")
     app.naca_root.var.set("4415")
-    app.naca_tip.var.set("2408")
+    app.naca_tip.var.set("2415")
     app.same_airfoil.set(False)
     app.naca_tip.set_enabled(True)
     app.rib_count.var.set("8")
     app.rib_thickness.var.set("3")
     app.warn_clearance.set(True)
-    app.clearance_threshold.var.set("8")
+    app.clearance_threshold.var.set("5")
 
     for row in list(app.spar_rows):
         row.destroy()
@@ -60,7 +61,7 @@ def _row_tags(app):
     return [app.tol_tree.item(item, "tags") for item in app.tol_tree.get_children()]
 
 
-def _set_uniform_small_spars(app, diameter="1"):
+def _set_uniform_small_spars(app, diameter="14"):
     for row in app.spar_rows:
         row.root_pct.var.set("25")
         row.tip_pct.var.set("25")
@@ -74,7 +75,26 @@ def test_tabs_are_preview_tolerances_summary(window):
 
 def test_tolerance_warning_defaults(window):
     assert window.warn_clearance.get() is True
-    assert float(window.clearance_threshold.var.get()) == pytest.approx(8.0)
+    assert float(window.clearance_threshold.var.get()) == pytest.approx(5.0)
+
+
+def test_default_example_has_no_tolerance_warnings(window):
+    status, message = window._tolerance_summary()
+    assert status is ClearanceStatus.OK
+    assert message.startswith("OK")
+
+
+def test_tolerances_tab_draws_root_and_tip_sections(window):
+    expected_lines = 1 + 2 * len(window.spar_rows)
+    assert len(window.ax_tol_root.lines) >= expected_lines
+    assert len(window.ax_tol_tip.lines) >= expected_lines
+
+
+def test_tolerance_tags_color_text_without_row_background(window):
+    for tag in ("warning", "error"):
+        options = window.tol_tree.tag_configure(tag)
+        assert not options.get("background")
+        assert options.get("foreground")
 
 
 def test_taper_mode_computes_tip_chord_and_disables_tip_entry(window):
@@ -110,7 +130,7 @@ def test_taper_fields_stay_in_sync_when_root_changes(window):
 
 
 def test_clearance_table_marks_warning_below_threshold(window):
-    _set_uniform_small_spars(window, diameter="10")
+    _set_uniform_small_spars(window, diameter="14")
     window._refresh_preview()
 
     tags = _row_tags(window)

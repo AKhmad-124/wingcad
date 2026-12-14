@@ -102,7 +102,7 @@ class SparClearance:
 
     def status(
         self,
-        threshold_mm: float = 8.0,
+        threshold_mm: float = 5.0,
         warn_enabled: bool = True,
     ) -> ClearanceStatus:
         """Worst status across the root and tip clearances."""
@@ -115,7 +115,7 @@ class SparClearance:
 
 def clearance_status(
     clearance_mm: float,
-    threshold_mm: float = 8.0,
+    threshold_mm: float = 5.0,
     warn_enabled: bool = True,
 ) -> ClearanceStatus:
     """Classify one per-side clearance value.

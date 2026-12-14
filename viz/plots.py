@@ -12,6 +12,21 @@ from core.naca import AirfoilPoints
 from core.geometry import WingGeometry
 from core.structure import StructureLayout
 
+SPAR_COLORS = ["#d1242f", "#8250df", "#1a7f37", "#bf8700"]
+
+# The 3D preview is very flat (span >> thickness). Fixing the vertical box
+# aspect to a multiple of the wing thickness keeps the view readable and
+# stable when sweep/dihedral move the section up and down.
+Z_THICKNESS_SCALE = 5.0
+
+
+def _wing_thickness_mm(geometry: WingGeometry) -> float:
+    """Largest root/tip section thickness in millimetres."""
+    p = geometry.p
+    root_t = float(geometry.root_airfoil.y.max() - geometry.root_airfoil.y.min()) * p.root_chord
+    tip_t = float(geometry.tip_airfoil.y.max() - geometry.tip_airfoil.y.min()) * p.tip_chord
+    return max(root_t, tip_t, 1.0)
+
 
 def plot_airfoil(ax, airfoil: AirfoilPoints):
     """Single airfoil section, unit chord."""
@@ -64,9 +79,8 @@ def plot_planform(ax, geometry: WingGeometry, structure: StructureLayout | None 
             ax.plot([y, y], [sweep_offset, sweep_offset + chord],
                     color="#888", linewidth=0.8)
 
-        colors = ["#d1242f", "#8250df", "#1a7f37", "#bf8700"]
         for i, spar in enumerate(structure.p.spars):
-            color = colors[i % len(colors)]
+            color = SPAR_COLORS[i % len(SPAR_COLORS)]
             ys_line, xs_line = [], []
             for y in np.linspace(0, p.semi_span(), 40):
                 frac = y / p.semi_span() if p.semi_span() > 0 else 0
@@ -94,6 +108,33 @@ def plot_planform(ax, geometry: WingGeometry, structure: StructureLayout | None 
     ax.set_title("Planform (grey = ribs, colored = spars)", fontsize=10)
 
 
+def plot_spar_section(ax, geometry: WingGeometry, structure: StructureLayout,
+                      y: float, title: str | None = None):
+    """One spanwise section with each spar drawn at its real diameter and
+    centered on the local mid-thickness line."""
+    ax.clear()
+    station = geometry.station_at(y)
+    pts = station.points_3d
+
+    ax.plot(pts[:, 0], pts[:, 2], color="#1f6feb", linewidth=1.5)
+    ax.fill(pts[:, 0], pts[:, 2], color="#1f6feb", alpha=0.10)
+
+    for i, spar in enumerate(structure.p.spars):
+        color = SPAR_COLORS[i % len(SPAR_COLORS)]
+        frac = structure.spar_fraction_at(spar, y)
+        ring = geometry.spar_circle_3d(frac, y, spar.diameter)
+        ax.plot(ring[:, 0], ring[:, 2], color=color, linewidth=1.3)
+        ax.fill(ring[:, 0], ring[:, 2], color=color, alpha=0.2)
+        center = geometry.spar_center_3d(frac, y)
+        ax.plot(center[0], center[2], marker="+", color=color, markersize=6)
+
+    ax.set_aspect("equal")
+    ax.set_xlabel("chord (mm)")
+    ax.set_ylabel("z (mm)")
+    ax.set_title(title or f"Section at {y:.0f} mm", fontsize=10)
+    ax.grid(True, alpha=0.2)
+
+
 def plot_wing_3d(ax, geometry: WingGeometry, structure: StructureLayout, show_spars: bool = True):
     """Draw one cross-section sketch per rib (rib_count controls this, since
     each rib is one sketch profile in the actual SolidWorks loft/rib set)."""
@@ -113,9 +154,8 @@ def plot_wing_3d(ax, geometry: WingGeometry, structure: StructureLayout, show_sp
         ax.plot(xs, ys, zs, color="#888", linewidth=0.4)
 
     if show_spars:
-        colors = ["#d1242f", "#8250df", "#1a7f37", "#bf8700"]
         for i, spar in enumerate(structure.p.spars):
-            color = colors[i % len(colors)]
+            color = SPAR_COLORS[i % len(SPAR_COLORS)]
             fracs = [structure.spar_fraction_at(spar, y) for y in rib_ys]
             rings = [geometry.spar_circle_3d(f, y, spar.diameter)
                      for f, y in zip(fracs, rib_ys)]
@@ -131,7 +171,8 @@ def plot_wing_3d(ax, geometry: WingGeometry, structure: StructureLayout, show_sp
     ax.set_zlabel("z")
     ax.set_title("3D wing preview (one section per rib)", fontsize=10)
     try:
+        thickness = _wing_thickness_mm(geometry)
         ax.set_box_aspect((geometry.p.semi_span(), geometry.p.root_chord,
-                            max(geometry.p.root_chord * 0.3, 1)))
+                           thickness * Z_THICKNESS_SCALE))
     except AttributeError:
         pass  # older matplotlib without set_box_aspect
