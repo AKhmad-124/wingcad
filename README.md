@@ -50,8 +50,8 @@ anything above this is easy to fit and assemble.
 
 ## Status
 
-- Done: NACA 4 & 5 digit airfoil generation (`core/naca.py`) — unit tested
-- Done: Root/tip airfoil blending for aerodynamic twist (`blend_airfoils`) —
+- Done: NACA 4 & 5 digit airfoil generation (`core/naca.py`): unit tested
+- Done: Root/tip airfoil blending for aerodynamic twist (`blend_airfoils`):
   different NACA codes at root and tip interpolate shape across the span
 - Done: Wing planform geometry: span, taper, sweep, dihedral, geometric twist (`core/geometry.py`)
 - Done: Circular spars: uniform (fixed % chord) or root/tip-varying (e.g. front
@@ -74,13 +74,13 @@ anything above this is easy to fit and assemble.
   rib spacing, spar count, and an overall tolerance status
 - Done: 3D preview uses a fixed 5x thickness vertical scale and a reset button
   restores the original isometric view
-- In progress: SolidWorks automation (`cad/solidworks_api.py`) — connection + 3D sketch
-  scaffolding is in place; the actual **Loft** (root+tip sections only — a
-  loft is one feature) and rib/spar **cut-extrude** feature calls are
-  stubbed with TODOs — those COM call signatures need to be confirmed
+- In progress: SolidWorks automation (`cad/solidworks_api.py`). Connection and
+  3D sketch scaffolding is in place. The actual **Loft** (root+tip sections
+  only, a loft is one feature) and rib/spar **cut-extrude** feature calls are
+  stubbed with TODOs. Those COM call signatures need to be confirmed
   against your installed SolidWorks version using the Macro Recorder
-  (Tools > Macro > Record) before they're wired in for real
-- Planned: `.exe` packaging via PyInstaller — script is ready (`build_exe.bat`),
+  (Tools > Macro > Record) before they are wired in for real
+- Planned: `.exe` packaging via PyInstaller: the script is ready (`build_exe.bat`),
   needs to be run on a Windows machine with SolidWorks + pywin32 installed
 
 ## Project layout
@@ -122,7 +122,7 @@ python main.py
 ```
 
 On non-Windows machines, or without SolidWorks installed, the app still
-runs fully — the "Send to SolidWorks" button is just disabled, so you can
+runs fully. The "Send to SolidWorks" button is just disabled, so you can
 develop/tune the geometry and preview anywhere.
 
 ## Running tests
@@ -151,14 +151,14 @@ On a Windows machine with SolidWorks + pywin32 set up:
 build_exe.bat
 ```
 
-Output: `dist\AutoWing.exe` — a standalone executable, no Python install
+Output: `dist\AutoWing.exe`, a standalone executable with no Python install
 required for the end user.
 
 ## Next steps to finish the SolidWorks layer
 
 1. Open SolidWorks, `Tools > Macro > Record`, manually build one wing
    station's 3D sketch + a two-section loft + one rib cut, stop recording,
-   and read the generated VBA — that gives the exact method names/argument
+   and read the generated VBA. That gives the exact method names/argument
    order for your SolidWorks version.
 2. Port those calls into `build_wing_part()` in `cad/solidworks_api.py`,
    replacing the `# TODO` blocks.
