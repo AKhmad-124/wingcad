@@ -5,10 +5,10 @@ preview) driving SolidWorks to build the 3D solid, ribs, and spars.
 
 ## Preview
 
-![SolidWorks 2025 build: tapered wing with transparent skin, pine ribs, and three alumina spars](docs/preview/solidworks-3spar.png)
+![SolidWorks 2025 build: tapered wing with transparent skin, pine ribs, and two alumina spars](docs/preview/solidworks-wing.png)
 
 The wing built in SolidWorks 2025 (isometric view, planes hidden): semi-transparent
-skin loft over pine rib extrudes with three continuous alumina spars passing
+skin loft over pine rib extrudes with two continuous alumina spars passing
 through the slotted ribs.
 
 ![AutoWing app - Preview tab](docs/preview/app-preview.png)
