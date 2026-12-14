@@ -393,22 +393,80 @@ def _await_new_sketch(model, before: dict):
     return name
 
 
-def _make_spline_sketch(model, points_mm, max_points: int = PROFILE_MAX_POINTS) -> str:
+class _NameTracker:
+    """Predicts SolidWorks feature names for a fresh part without snapshots.
+
+    Profiling showed feature-tree scans (`_feature_map`) dominated build
+    time (about 170 s of one 224 s build). In a fresh document SolidWorks
+    names sketches and datum planes sequentially (Sketch1..., 3DSketch1...,
+    Plane1...), so the build can track counts itself and verify each
+    predicted name with one cheap selection call. The snapshot path stays
+    as fallback when no tracker is supplied (unit tests, ad hoc calls).
+    """
+
+    def __init__(self):
+        self.sketch_2d = 0
+        self.sketch_3d = 0
+        self.datum_plane = 0
+
+    def next_2d_sketch(self) -> str:
+        self.sketch_2d += 1
+        return f"Sketch{self.sketch_2d}"
+
+    def next_3d_sketch(self) -> str:
+        self.sketch_3d += 1
+        return f"3DSketch{self.sketch_3d}"
+
+    def next_datum_plane(self) -> str:
+        self.datum_plane += 1
+        return f"Plane{self.datum_plane}"
+
+
+def _verify_name_selectable(model, name: str, select_type: str = "SKETCH") -> bool:
+    extension = _wrap(model.Extension, "IModelDocExtension")
+    try:
+        ok = extension.SelectByID2(name, select_type, 0, 0, 0, False, 0, None, 0)
+    except Exception:
+        return False
+    model.ClearSelection2(True)
+    return bool(ok)
+
+
+def _latest_feature_of_type(model, type_name: str):
+    features = _feature_map(model)
+    for name, actual in reversed(list(features.items())):
+        if actual == type_name:
+            return name
+    return None
+
+
+def _make_spline_sketch(model, points_mm, max_points: int = PROFILE_MAX_POINTS,
+                        tracker: _NameTracker | None = None) -> str:
     """Create a closed 3D spline sketch through points_mm. Returns its name."""
-    before = _feature_map(model)
+    predicted = tracker.next_3d_sketch() if tracker is not None else None
+    before = None if tracker is not None else _feature_map(model)
     sketch_mgr = _wrap(model.SketchManager, "ISketchManager")
     # SolidWorks reopens the selected sketch on Insert3DSketch, so clear the
     # selection first or the new profile lands in the previous sketch.
+    # UpdateEditRebuild stays False: rebuilding on every sketch exit was a
+    # major cost, features rebuild the sketches they consume anyway.
     model.ClearSelection2(True)
-    sketch_mgr.Insert3DSketch(True)
+    sketch_mgr.Insert3DSketch(False)
     try:
         segment = sketch_mgr.CreateSpline2(
             _spline_variant(_spline_point_data_m(points_mm, max_points)), False
         )
     finally:
-        sketch_mgr.Insert3DSketch(True)
+        sketch_mgr.Insert3DSketch(False)
     if segment is None:
         raise SolidWorksError("CreateSpline2 returned None while building a profile sketch.")
+    if tracker is not None:
+        if _verify_name_selectable(model, predicted):
+            return predicted
+        name = _latest_feature_of_type(model, "3DProfileFeature")
+        if name is not None:
+            return name
+        raise SolidWorksError("New profile sketch did not appear in the feature tree.")
     name = _await_new_sketch(model, before)
     if name is None:
         raise SolidWorksError("New profile sketch did not appear in the feature tree.")
@@ -420,7 +478,7 @@ def _make_circle_sketch(model, center_mm, radius_mm: float) -> str:
     return _make_spline_sketch(model, _circle_points_mm(center_mm, radius_mm))
 
 
-def _datum_plane_at(model, offset_mm: float) -> str:
+def _datum_plane_at(model, offset_mm: float, tracker: _NameTracker | None = None) -> str:
     """Name of a datum plane parallel to the Right Plane at this span offset.
 
     Offset 0 reuses the Right Plane itself. Positive offsets move along
@@ -428,7 +486,8 @@ def _datum_plane_at(model, offset_mm: float) -> str:
     """
     if abs(float(offset_mm)) < 1e-9:
         return RIB_BASE_PLANE
-    before = _feature_map(model)
+    predicted = tracker.next_datum_plane() if tracker is not None else None
+    before = None if tracker is not None else _feature_map(model)
     extension = _wrap(model.Extension, "IModelDocExtension")
     feature_mgr = _wrap(model.FeatureManager, "IFeatureManager")
     model.ClearSelection2(True)
@@ -439,6 +498,13 @@ def _datum_plane_at(model, offset_mm: float) -> str:
     model.ClearSelection2(True)
     if feat is None:
         raise SolidWorksError(f"InsertRefPlane failed for offset {offset_mm} mm.")
+    if tracker is not None:
+        if _verify_name_selectable(model, predicted, "PLANE"):
+            return predicted
+        name = _latest_feature_of_type(model, "RefPlane")
+        if name is not None and name not in ("Front Plane", "Top Plane", "Right Plane"):
+            return name
+        raise SolidWorksError(f"Datum plane at offset {offset_mm} mm never appeared.")
     try:
         model.ForceRebuild3(False)
     except Exception:
@@ -450,21 +516,23 @@ def _datum_plane_at(model, offset_mm: float) -> str:
 
 
 def _make_rib_sketch(model, plane_name: str, section_points_mm,
-                     slot_point_sets=(), max_points: int = PROFILE_MAX_POINTS) -> str:
+                     slot_point_sets=(), max_points: int = PROFILE_MAX_POINTS,
+                     tracker: _NameTracker | None = None) -> str:
     """2D rib sketch on a datum plane: airfoil outline plus spar slot loops.
 
     The airfoil outline is one closed spline and each slot is one closed
     spline inside it, so the extrude that follows gets the spar holes for
     free, exactly as a laser profile would cut them.
     """
-    before = _feature_map(model)
+    predicted = tracker.next_2d_sketch() if tracker is not None else None
+    before = None if tracker is not None else _feature_map(model)
     sketch_mgr = _wrap(model.SketchManager, "ISketchManager")
     extension = _wrap(model.Extension, "IModelDocExtension")
     model.ClearSelection2(True)
     ok = extension.SelectByID2(plane_name, "PLANE", 0, 0, 0, False, 0, None, 0)
     if not ok:
         raise SolidWorksError(f"Could not select rib datum plane {plane_name!r}.")
-    sketch_mgr.InsertSketch(True)
+    sketch_mgr.InsertSketch(False)
     try:
         segment = sketch_mgr.CreateSpline2(
             _spline_variant(_sketch_spline_data_m(section_points_mm, max_points)), False
@@ -478,7 +546,14 @@ def _make_rib_sketch(model, plane_name: str, section_points_mm,
             if segment is None:
                 raise SolidWorksError("CreateSpline2 returned None for a spar slot.")
     finally:
-        sketch_mgr.InsertSketch(True)
+        sketch_mgr.InsertSketch(False)
+    if tracker is not None:
+        if _verify_name_selectable(model, predicted):
+            return predicted
+        name = _latest_feature_of_type(model, "ProfileFeature")
+        if name is not None:
+            return name
+        raise SolidWorksError("New rib sketch did not appear in the feature tree.")
     name = _await_new_sketch(model, before)
     if name is None:
         raise SolidWorksError("New rib sketch did not appear in the feature tree.")
@@ -600,6 +675,56 @@ def _set_body_material(model, body_name: str, material_name: str) -> bool:
     return False
 
 
+def _feature_name(feature):
+    """Name of a feature object, which is also its body name in this build."""
+    try:
+        name = _wrap(feature, "IFeature").Name
+    except Exception:
+        return None
+    return str(name) if name else None
+
+
+def _apply_body_materials(model, assignments) -> list:
+    """Assign materials to many bodies with one body scan.
+
+    `assignments` is a list of (body_name, material_name). Returns the list
+    of body names whose assignment failed. Batching matters: scanning all
+    bodies per assignment was a measurable part of build time.
+    """
+    failures = []
+    if not assignments:
+        return failures
+    part = _wrap(model, "IPartDoc")
+    try:
+        bodies = part.GetBodies2(0, False)
+    except Exception:
+        return [name for name, _material in assignments]
+    by_name = {}
+    for raw in bodies or []:
+        body = _wrap(raw, "IBody2")
+        name = getattr(body, "Name", None)
+        if name:
+            by_name[str(name)] = body
+
+    database = _material_database()
+    for body_name, material_name in assignments:
+        body = by_name.get(body_name)
+        if body is None:
+            failures.append(body_name)
+            continue
+        try:
+            # Selection first, same silent-failure trap as _set_body_material.
+            body.Select2(False, None)
+            result = body.SetMaterialProperty("Default", database, material_name)
+            if not (result == 1 or result is True):
+                failures.append(body_name)
+        except Exception:
+            failures.append(body_name)
+        finally:
+            model.ClearSelection2(True)
+    return failures
+
+
 def _set_feature_transparency(feature, transparency: float = SKIN_TRANSPARENCY):
     """Tint a feature semi-transparent. Values are [R, G, B, Ambient,
     Diffuse, Specular, Shininess, Transparency, Emission]."""
@@ -677,6 +802,35 @@ class SolidWorksSession:
 def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
                     structure: StructureLayout, status_cb=None,
                     spar_hole_clearance_mm: float = 1.0):
+    """Build the wing with redraws suppressed, then restore the UI.
+
+    Profiling showed feature-tree snapshots and repeated forced rebuilds
+    dominated build time (minutes), not the geometry calls. The inner
+    build therefore uses a name tracker instead of feature scans, defers
+    material assignment to one batch, and runs under CommandInProgress
+    plus a disabled feature tree, restored in the finally block.
+    """
+    app = session.app
+    try:
+        app.CommandInProgress = True
+    except Exception:
+        pass
+    try:
+        return _build_wing_part_inner(
+            session, geometry, structure,
+            status_cb=status_cb,
+            spar_hole_clearance_mm=spar_hole_clearance_mm,
+        )
+    finally:
+        try:
+            app.CommandInProgress = False
+        except Exception:
+            pass
+
+
+def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
+                    structure: StructureLayout, status_cb=None,
+                    spar_hole_clearance_mm: float = 1.0):
     """Build the wing in SolidWorks: skin loft, rib base extrudes, spar lofts.
 
     Nothing is merged: the skin, every rib, and every spar stay their own
@@ -703,9 +857,22 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
     if semi <= 0:
         raise SolidWorksError("Semi-span must be greater than zero.")
 
+    tracker = _NameTracker()
+    material_assignments = []
+    feature_mgr = _wrap(model.FeatureManager, "IFeatureManager")
+    try:
+        feature_mgr.EnableFeatureTree = False
+        feature_mgr.EnableFeatureTreeWindow = False
+    except Exception:
+        pass
+
     report("Building the skin loft (root and tip sections)...")
-    root_sketch = _make_spline_sketch(model, geometry.station_at(0.0).points_3d)
-    tip_sketch = _make_spline_sketch(model, geometry.station_at(semi).points_3d)
+    root_sketch = _make_spline_sketch(
+        model, geometry.station_at(0.0).points_3d, tracker=tracker
+    )
+    tip_sketch = _make_spline_sketch(
+        model, geometry.station_at(semi).points_3d, tracker=tracker
+    )
     skin_feature = _loft_profiles(model, root_sketch, tip_sketch, merge=False)
     try:
         _set_feature_transparency(skin_feature)
@@ -743,15 +910,15 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
                 _spar_slot_radius(spar.diameter, spar_hole_clearance_mm),
             ))
 
-        plane_name = _datum_plane_at(model, y0)
+        plane_name = _datum_plane_at(model, y0, tracker=tracker)
         sketch_name = _make_rib_sketch(
-            model, plane_name, geometry.station_at(y0).points_3d, slots
+            model, plane_name, geometry.station_at(y0).points_3d, slots,
+            tracker=tracker,
         )
-        bodies_before = _body_names(model)
-        _extrude_sketch(model, sketch_name, y1 - y0)
-        body_name = _await_new_body(model, bodies_before)
-        if body_name is not None and not _set_body_material(model, body_name, RIB_MATERIAL):
-            report(f"  warning: could not set {RIB_MATERIAL} material on rib {i + 1}")
+        rib_feature = _extrude_sketch(model, sketch_name, y1 - y0)
+        body_name = _feature_name(rib_feature)
+        if body_name is not None:
+            material_assignments.append((body_name, RIB_MATERIAL))
         report(f"  rib {i + 1}/{len(rib_ys)} done")
 
     report("Building spars (one continuous cylinder per spar)...")
@@ -762,20 +929,27 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
         # congruent circles along a straight line gives one true cylinder:
         # continuous, straight, and exactly the part a real spar tube is.
         first = _make_spline_sketch(
-            model, _cylinder_circle_points_mm(axis_root, axis, radius)
+            model, _cylinder_circle_points_mm(axis_root, axis, radius), tracker=tracker
         )
         second = _make_spline_sketch(
-            model, _cylinder_circle_points_mm(axis_tip, axis, radius)
+            model, _cylinder_circle_points_mm(axis_tip, axis, radius), tracker=tracker
         )
-        bodies_before = _body_names(model)
-        _loft_profiles(model, first, second, merge=False)
-        body_name = _await_new_body(model, bodies_before)
-        if body_name is not None and not _set_body_material(model, body_name, SPAR_MATERIAL):
-            report(f"  warning: could not set {SPAR_MATERIAL} material on spar {i + 1}")
+        spar_feature = _loft_profiles(model, first, second, merge=False)
+        body_name = _feature_name(spar_feature)
+        if body_name is not None:
+            material_assignments.append((body_name, SPAR_MATERIAL))
         report(f"  spar {i + 1}/{len(structure.p.spars)} done")
+
+    for body_name in _apply_body_materials(model, material_assignments):
+        report(f"  warning: could not set material on body {body_name}")
 
     try:
         model.ForceRebuild3(False)
+    except Exception:
+        pass
+    try:
+        feature_mgr.EnableFeatureTree = True
+        feature_mgr.EnableFeatureTreeWindow = True
     except Exception:
         pass
     report("Done.")

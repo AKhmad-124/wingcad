@@ -278,6 +278,53 @@ status line names the closest pair, the Summary gained a
 5 mm threshold and warning toggle classify small positive gaps as
 warnings.
 
+## Optimization: 345 s down to 39 s (2026-12-14)
+
+The first timed builds took 182 to 345 seconds. Profiling the smallest
+case showed the geometry calls were never the problem:
+
+- Feature-tree snapshots (`_feature_map` before/after every sketch,
+  datum plane, and body) took **170 s of a 224 s build**. Each scan
+  walks the whole tree with COM calls and appears to force update work.
+- `ForceRebuild3` after every datum plane cost seconds each, growing
+  with the tree: quadratic behaviour.
+- Body scans before/after every feature for material assignment added
+  more seconds, and sketch exits used `UpdateEditRebuild=True`, paying
+  a rebuild per sketch.
+
+Fixes, in impact order:
+
+1. **Name tracker instead of snapshots.** Fresh-document names are
+   sequential (`SketchN`, `3DSketchN`, `PlaneN`), so `_NameTracker`
+   predicts them and each prediction is verified with one cheap
+   selection call. Snapshot detection remains only as fallback.
+2. **No forced rebuilds during the build.** Datum creation no longer
+   rebuilds; sketch entry/exit uses `UpdateEditRebuild=False`; one
+   final `ForceRebuild3` at the end (about 6 s on the small case,
+   included below).
+3. **Batched materials.** Body names come from the returned feature
+   (`feature.Name`), assignments are collected and applied with one
+   `GetBodies2` scan at the end instead of a scan per body.
+4. **UI suppression.** `CommandInProgress=True` on the application and
+   `EnableFeatureTree`/`EnableFeatureTreeWindow=False` on the feature
+   manager during the build, restored afterwards (and in a `finally`
+   for the application flag).
+
+Optimized results, same three inputs, same session method:
+
+| Run | Build | With save | Bodies |
+|---|---|---|---|
+| run1_default_2spar | 21.3 s | 31.6 s | 11 |
+| run2_rectangular_2spar | 17.6 s | 26.6 s | 9 |
+| run3_tapered_3spar | 27.2 s | 39.1 s | 13 |
+
+All feature errors 0, materials read back correct (Pine ribs, Alumina
+spars, skin transparency 0.6), and run 3 again shows zero rib-spar and
+zero spar-spar interference pairs in SolidWorks itself. The remaining
+time is mostly the final forced rebuild plus STEP write (about 10 s)
+and the per-feature COM calls themselves (about 1 s per rib all-in).
+Further speed would need fewer, larger features, not faster calls.
+
 ## Remaining work
 
 - Physical fit test: cut one rib with the 1 mm slot and slide a real spar
