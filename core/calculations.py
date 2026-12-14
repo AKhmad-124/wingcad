@@ -1,15 +1,55 @@
 """
-Design-check calculations: taper ratio and spar clearance. Kept separate
-from geometry/structure so the GUI's "Calculations" tab has one place to
-pull numbers from.
+Design-check calculations: planform data, chord resolution, and spar
+clearance. Kept separate from geometry/structure so the GUI's tolerance and
+summary tabs have one place to pull numbers from.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
+import math
 
 from core.naca import thickness_at
 from core.geometry import WingGeometry, WingParams
 from core.structure import Spar
+
+
+class ClearanceStatus(str, Enum):
+    """Result of checking one clearance value against the tolerance rules."""
+
+    OK = "ok"
+    WARNING = "warning"
+    ERROR = "error"
+
+
+def resolve_chords(
+    root_chord: float,
+    tip_chord: float,
+    use_taper: bool,
+    taper_value: float,
+) -> tuple[float, float]:
+    """Return the effective (root, tip) chords.
+
+    In taper mode the tip chord is ``root_chord * taper_value`` and the
+    supplied tip chord is ignored. In direct mode the supplied tip chord is
+    used unchanged.
+    """
+    root_chord = float(root_chord)
+    tip_chord = float(tip_chord)
+
+    if not math.isfinite(root_chord) or root_chord <= 0:
+        raise ValueError("Root chord must be a finite number greater than zero.")
+
+    if use_taper:
+        taper_value = float(taper_value)
+        if not math.isfinite(taper_value) or taper_value <= 0:
+            raise ValueError("Taper ratio must be a finite number greater than zero.")
+        tip_chord = root_chord * taper_value
+
+    if not math.isfinite(tip_chord) or tip_chord <= 0:
+        raise ValueError("Tip chord must be a finite number greater than zero.")
+
+    return root_chord, tip_chord
 
 
 def taper_ratio(params: WingParams) -> float:
@@ -17,6 +57,35 @@ def taper_ratio(params: WingParams) -> float:
     if params.root_chord == 0:
         return float("nan")
     return params.tip_chord / params.root_chord
+
+
+def full_span(params: WingParams) -> float:
+    """Full tip-to-tip span.
+
+    In symmetric mode ``params.span`` is the semi-span, so the full span is
+    twice that value.
+    """
+    return params.span * 2.0 if params.symmetric else params.span
+
+
+def wing_area(params: WingParams) -> float:
+    """Planform area of the trapezoidal wing (mm^2)."""
+    span = full_span(params)
+    if not math.isfinite(span) or span <= 0:
+        raise ValueError("Span must be a finite number greater than zero.")
+    if params.root_chord <= 0 or params.tip_chord <= 0:
+        raise ValueError("Root and tip chords must be greater than zero.")
+    return 0.5 * (params.root_chord + params.tip_chord) * span
+
+
+def aspect_ratio(params: WingParams) -> float:
+    """Full span squared / planform area."""
+    return full_span(params) ** 2 / wing_area(params)
+
+
+def mean_chord(params: WingParams) -> float:
+    """Planform area / full span (mm)."""
+    return wing_area(params) / full_span(params)
 
 
 @dataclass
@@ -30,6 +99,42 @@ class SparClearance:
     def fits(self) -> bool:
         """False if the spar is physically too big for the airfoil at either end."""
         return self.root_clearance_mm > 0 and self.tip_clearance_mm > 0
+
+    def status(
+        self,
+        threshold_mm: float = 8.0,
+        warn_enabled: bool = True,
+    ) -> ClearanceStatus:
+        """Worst status across the root and tip clearances."""
+        return clearance_status(
+            min(self.root_clearance_mm, self.tip_clearance_mm),
+            threshold_mm,
+            warn_enabled,
+        )
+
+
+def clearance_status(
+    clearance_mm: float,
+    threshold_mm: float = 8.0,
+    warn_enabled: bool = True,
+) -> ClearanceStatus:
+    """Classify one per-side clearance value.
+
+    - negative, zero, or NaN: ERROR (the spar intersects the skin)
+    - positive but below the threshold while warnings are enabled: WARNING
+    - otherwise: OK
+    """
+    clearance_mm = float(clearance_mm)
+    threshold_mm = float(threshold_mm)
+
+    if not math.isfinite(threshold_mm) or threshold_mm < 0:
+        raise ValueError("Clearance threshold must be a finite number >= 0.")
+
+    if math.isnan(clearance_mm) or clearance_mm <= 0:
+        return ClearanceStatus.ERROR
+    if warn_enabled and clearance_mm < threshold_mm:
+        return ClearanceStatus.WARNING
+    return ClearanceStatus.OK
 
 
 def spar_clearance(geometry: WingGeometry, spar: Spar) -> SparClearance:

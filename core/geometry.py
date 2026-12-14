@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import numpy as np
 
-from core.naca import AirfoilPoints, generate, blend_airfoils
+from core.naca import AirfoilPoints, generate, blend_airfoils, midline_at
 
 
 @dataclass
@@ -65,16 +65,20 @@ class WingGeometry:
 
     # ---------- station queries ----------
 
-    def station_at(self, y: float) -> Station:
-        """Compute the blended, transformed airfoil section at absolute
-        spanwise position y (0 = root)."""
+    def _section_at(self, y: float) -> tuple[AirfoilPoints, float, float, float]:
+        """Blended, scaled section and its planform data at spanwise y."""
         p = self.p
         semi = p.semi_span()
         frac = y / semi if semi > 0 else 0.0
         chord = p.root_chord + (p.tip_chord - p.root_chord) * frac
         twist = p.twist_deg * frac
-
         section = blend_airfoils(self.root_airfoil, self.tip_airfoil, frac).scaled(chord)
+        return section, chord, twist, frac
+
+    def station_at(self, y: float) -> Station:
+        """Compute the blended, transformed airfoil section at absolute
+        spanwise position y (0 = root)."""
+        section, chord, twist, _ = self._section_at(y)
         xy = section.as_xy()
 
         x3, z3 = self._transform_local(xy[:, 0], xy[:, 1], chord, twist, y)
@@ -87,31 +91,36 @@ class WingGeometry:
         return [self.station_at(y) for y in y_values]
 
     def point_on_chordline_3d(self, chord_fraction: float, y: float) -> np.ndarray:
-        """3D location of a point sitting on the (untwisted-plane) chord line
-        at the given chordwise fraction and spanwise position -- used to
-        place circular spar centers without needing the full airfoil camber."""
-        p = self.p
-        semi = p.semi_span()
-        frac = y / semi if semi > 0 else 0.0
-        chord = p.root_chord + (p.tip_chord - p.root_chord) * frac
-        twist = p.twist_deg * frac
+        """3D location of a point sitting on the chord line at the given
+        chordwise fraction and spanwise position."""
+        _, chord, twist, _ = self._section_at(y)
         x3, z3 = self._transform_local(chord_fraction * chord, 0.0, chord, twist, y)
+        return np.array([x3, y, z3])
+
+    def spar_center_3d(self, chord_fraction: float, y: float) -> np.ndarray:
+        """3D center of a circular spar at the local mid-thickness point.
+
+        The spar is centered between the upper and lower surfaces, not on the
+        straight chord line. For a cambered section those are different: the
+        chord line sits below the mid-thickness line, so a spar placed on the
+        chord line looks (and is) off-center in the airfoil.
+        """
+        section, chord, twist, _ = self._section_at(y)
+        x_local = chord_fraction * chord
+        z_local = midline_at(section, x_local)
+        x3, z3 = self._transform_local(x_local, z_local, chord, twist, y)
         return np.array([x3, y, z3])
 
     def spar_circle_3d(self, chord_fraction: float, y: float, diameter: float,
                         n: int = 24) -> np.ndarray:
         """Nx3 ring of points approximating a spar's circular cross-section,
-        centered on the chord line at (chord_fraction, y), rotated with the
-        local twist/sweep/dihedral like everything else at that station."""
-        p = self.p
-        semi = p.semi_span()
-        frac = y / semi if semi > 0 else 0.0
-        chord = p.root_chord + (p.tip_chord - p.root_chord) * frac
-        twist = p.twist_deg * frac
+        centered at the section's mid-thickness and rotated with the local
+        twist/sweep/dihedral like everything else at that station."""
+        section, chord, twist, _ = self._section_at(y)
         r = diameter / 2.0
         t = np.linspace(0, 2 * np.pi, n)
         x_local = chord_fraction * chord + r * np.cos(t)
-        z_local = r * np.sin(t)
+        z_local = midline_at(section, chord_fraction * chord) + r * np.sin(t)
         x3, z3 = self._transform_local(x_local, z_local, chord, twist, y)
         y3 = np.full_like(x3, y)
         return np.column_stack([x3, y3, z3])

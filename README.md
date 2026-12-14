@@ -3,6 +3,24 @@
 Interactive NACA wing-structure generator: Python (with a live matplotlib
 preview) driving SolidWorks to build the 3D solid, ribs, and spars.
 
+## Preview
+
+![AutoWing preview: root/tip airfoils, planform, and 3D wing](docs/preview/preview.png)
+
+| Root vs tip airfoils | Root and tip sections with centered spars |
+|---|---|
+| ![Root vs tip airfoils](docs/preview/airfoils.png) | ![Wing sections with spars on the mid-thickness line](docs/preview/section.png) |
+
+| Planform with ribs and spars | 3D wing preview |
+|---|---|
+| ![Planform with ribs and spars](docs/preview/planform.png) | ![3D wing preview](docs/preview/wing_3d.png) |
+
+Regenerate these images from the project root with:
+
+```
+python docs/generate_previews.py
+```
+
 ## Status
 
 - Done: NACA 4 & 5 digit airfoil generation (`core/naca.py`) — unit tested
@@ -16,8 +34,18 @@ preview) driving SolidWorks to build the 3D solid, ribs, and spars.
   actually be built: one loft, one sketch per rib)
 - Done: Live preview plots: root-vs-tip airfoil comparison, planform w/ ribs +
   spar circles, 3D wing with a spar visibility toggle (`viz/plots.py`)
+- Done: Spars are centered on the local mid-thickness line, not the straight
+  chord line, so they sit centered in cambered sections
 - Done: Interactive Tkinter app: root/tip airfoil fields, dynamic add/remove
   spar rows (each with a Uniform checkbox), rib controls, live preview (`gui/app.py`)
+- Done: Taper-ratio mode: enter the root chord and tip/root ratio, and the tip
+  chord fills in automatically (the tip field fades while taper mode is on)
+- Done: Tolerances tab: per-spar root/tip thickness and clearance, a warning
+  threshold (default 8 mm) with an on/off toggle, and red errors for spars
+  that intersect the skin
+- Done: Summary tab: span, area, aspect ratio, mean chord, planform angles,
+  rib spacing, spar count, and an overall tolerance status
+- Done: 3D preview reset button restores the original isometric view
 - In progress: SolidWorks automation (`cad/solidworks_api.py`) — connection + 3D sketch
   scaffolding is in place; the actual **Loft** (root+tip sections only — a
   loft is one feature) and rib/spar **cut-extrude** feature calls are
@@ -35,14 +63,20 @@ wingcad/
     naca.py        NACA 4/5-digit coordinate generator (no plotting/CAD deps)
     geometry.py     Spanwise wing stations: chord, twist, sweep, dihedral
     structure.py    Rib and spar layout
+    calculations.py Clearance checks, chord resolution, wing metrics
   viz/
     plots.py        matplotlib preview drawing functions
   cad/
     solidworks_api.py  SolidWorks COM automation (Windows + SolidWorks only)
   gui/
-    app.py          Tkinter app: parameter form + live preview + "Send to SolidWorks"
+    app.py          Tkinter app: parameter form + Preview/Tolerances/Summary tabs
+  docs/
+    generate_previews.py  renders the README preview images
+    preview/              committed preview PNGs
   tests/
-    test_core.py     pytest unit tests for the math (run on any OS)
+    test_core.py      pytest unit tests for the original math
+    test_features.py  clearance, taper, and summary math tests
+    test_gui.py       headless Tk tests for the tab/field behavior
   main.py            entry point
   requirements.txt
   build_exe.bat      PyInstaller packaging script (run on Windows)

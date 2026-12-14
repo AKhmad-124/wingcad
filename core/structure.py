@@ -49,6 +49,11 @@ class StructureLayout:
         n = max(2, self.p.rib_count)
         return np.linspace(0.0, self.semi_span, n)
 
+    def rib_spacing(self) -> float:
+        """Distance between adjacent ribs."""
+        n = max(2, self.p.rib_count)
+        return self.semi_span / (n - 1)
+
     def spar_fraction_at(self, spar: Spar, y: float) -> float:
         """Chordwise fraction (0..1) of a spar at absolute spanwise position y."""
         span_fraction = y / self.semi_span if self.semi_span > 0 else 0.0

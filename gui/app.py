@@ -2,14 +2,15 @@
 AutoWing interactive app.
 
 Left panel: parameter form (root/tip airfoil, planform, structure).
-Right side: a notebook with a live-preview tab (root vs tip airfoil /
-planform / 3D wing) and a calculations tab (taper ratio, spar clearance).
+Right side: a notebook with live previews, tolerance checks, and a wing
+summary.
 
 Kept as a thin orchestration layer -- all the real logic lives in core/,
 viz/, and cad/, so this file only wires widgets to those modules.
 """
 from __future__ import annotations
 
+import math
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -21,20 +22,35 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from core.geometry import WingGeometry, WingParams
 from core.structure import StructureLayout, StructureParams
-from core.calculations import taper_ratio, spar_clearance
+from core.calculations import (
+    ClearanceStatus,
+    aspect_ratio,
+    full_span,
+    mean_chord,
+    resolve_chords,
+    spar_clearance,
+    taper_ratio,
+    wing_area,
+)
 from viz.plots import plot_root_tip_comparison, plot_planform, plot_wing_3d
 from cad import solidworks_api
 from gui.widgets import LabeledEntry, SparRow
 
 
 class AutoWingApp(tk.Tk):
+    DEFAULT_3D_ELEV = 30.0
+    DEFAULT_3D_AZIM = -60.0
+
     def __init__(self):
         super().__init__()
-        self.title("AutoWing — NACA Wing Structure Generator")
+        self.title("AutoWing - NACA Wing Structure Generator")
         self.geometry("1350x760")
         self.minsize(1100, 650)
 
         self.spar_rows: list[SparRow] = []
+        self._syncing_taper = False
+        self._warn_enabled = True
+        self._threshold = 8.0
 
         self._build_layout()
         self._add_spar_row(root_pct=25, tip_pct=30)   # front spar, sweeps back
@@ -64,13 +80,16 @@ class AutoWingApp(tk.Tk):
         self.notebook = right
 
         preview_tab = ttk.Frame(right)
-        calc_tab = ttk.Frame(right)
+        tolerance_tab = ttk.Frame(right)
+        summary_tab = ttk.Frame(right)
         right.add(preview_tab, text="Preview")
-        right.add(calc_tab, text="Calculations")
+        right.add(tolerance_tab, text="Tolerances")
+        right.add(summary_tab, text="Summary")
 
         self._build_form(form)
         self._build_preview(preview_tab)
-        self._build_calculations(calc_tab)
+        self._build_tolerances(tolerance_tab)
+        self._build_summary(summary_tab)
 
     def _build_form(self, parent):
         ttk.Label(parent, text="Airfoil", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
@@ -88,14 +107,31 @@ class AutoWingApp(tk.Tk):
         ttk.Separator(parent).pack(fill="x", pady=8)
         ttk.Label(parent, text="Planform", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
         self.root_chord = LabeledEntry(parent, "Root chord (mm)", 300)
+        self.root_chord.pack(anchor="w", pady=2)
+
+        self.taper_mode = tk.BooleanVar(value=False)
+        ttk.Checkbutton(parent, text="Specify taper ratio (tip chord follows)",
+                         variable=self.taper_mode,
+                         command=self._on_taper_toggle).pack(anchor="w", pady=(2, 2))
+
+        self.taper_ratio = LabeledEntry(parent, "Taper ratio (tip/root)", 0.5)
+        self.taper_ratio.pack(anchor="w", pady=2)
+
         self.tip_chord = LabeledEntry(parent, "Tip chord (mm)", 150)
+        self.tip_chord.pack(anchor="w", pady=2)
+
         self.span = LabeledEntry(parent, "Span (mm)", 1200)
         self.sweep = LabeledEntry(parent, "Sweep (deg)", 8)
         self.dihedral = LabeledEntry(parent, "Dihedral (deg)", 3)
         self.twist = LabeledEntry(parent, "Geometric twist (deg)", -3)
-        for w in (self.root_chord, self.tip_chord, self.span, self.sweep,
-                   self.dihedral, self.twist):
+        for w in (self.span, self.sweep, self.dihedral, self.twist):
             w.pack(anchor="w", pady=2)
+
+        self.root_chord.var.trace_add("write", self._on_chord_input_changed)
+        self.taper_ratio.var.trace_add("write", self._on_chord_input_changed)
+        self.tip_chord.var.trace_add("write", self._on_chord_input_changed)
+        self.taper_ratio.set_enabled(False)
+        self._sync_taper_ratio_from_tip()
 
         ttk.Separator(parent).pack(fill="x", pady=8)
         ttk.Label(parent, text="Ribs", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
@@ -120,7 +156,7 @@ class AutoWingApp(tk.Tk):
         ttk.Button(parent, text="Update preview", command=self._refresh_preview).pack(
             fill="x", pady=(4, 2))
 
-        self.sw_button = ttk.Button(parent, text="Send to SolidWorks →",
+        self.sw_button = ttk.Button(parent, text="Send to SolidWorks",
                                      command=self._send_to_solidworks)
         self.sw_button.pack(fill="x", pady=2)
         if not solidworks_api.is_available():
@@ -134,6 +170,11 @@ class AutoWingApp(tk.Tk):
                   foreground="#555").pack(anchor="w", pady=(10, 10))
 
     def _build_preview(self, parent):
+        controls = ttk.Frame(parent)
+        controls.pack(fill="x", padx=8, pady=(6, 0))
+        ttk.Button(controls, text="Reset 3D view",
+                   command=self._reset_3d_view).pack(side="left")
+
         self.fig = plt.Figure(figsize=(8, 6))
         self.ax_compare = self.fig.add_subplot(221)
         self.ax_planform = self.fig.add_subplot(223)
@@ -142,32 +183,69 @@ class AutoWingApp(tk.Tk):
 
         self.canvas = FigureCanvasTkAgg(self.fig, master=parent)
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
+        self._reset_3d_view()
 
-    def _build_calculations(self, parent):
+    def _build_tolerances(self, parent):
         pad = ttk.Frame(parent, padding=16)
         pad.pack(fill="both", expand=True)
 
-        ttk.Label(pad, text="Planform", font=("", 12, "bold")).pack(anchor="w")
-        self.taper_var = tk.StringVar(value="—")
-        ttk.Label(pad, textvariable=self.taper_var, font=("", 10)).pack(anchor="w", pady=(2, 12))
-
         ttk.Label(pad, text="Spar clearance", font=("", 12, "bold")).pack(anchor="w")
         ttk.Label(pad, text="Local airfoil thickness minus spar diameter, split per side.\n"
-                            "Negative means the spar doesn't physically fit there.",
+                            "Negative means the spar intersects the skin.",
                   foreground="#555").pack(anchor="w", pady=(2, 8))
 
-        columns = ("spar", "root_thick", "root_clear", "tip_thick", "tip_clear")
-        self.calc_tree = ttk.Treeview(pad, columns=columns, show="headings", height=8)
+        controls = ttk.Frame(pad)
+        controls.pack(fill="x", pady=(0, 8))
+        self.warn_clearance = tk.BooleanVar(value=True)
+        ttk.Checkbutton(controls, text="Warn on small clearance",
+                         variable=self.warn_clearance,
+                         command=self._refresh_preview).pack(side="left")
+        self.clearance_threshold = LabeledEntry(
+            controls, "Warning below (mm)", 8.0, width=8, label_width=18
+        )
+        self.clearance_threshold.pack(side="left", padx=(16, 6))
+        self.clearance_threshold.entry.bind("<Return>", lambda _e: self._refresh_preview())
+        ttk.Button(controls, text="Apply", command=self._refresh_preview).pack(side="left")
+
+        self.tol_status_var = tk.StringVar(value="")
+        ttk.Label(pad, textvariable=self.tol_status_var, foreground="#555").pack(
+            anchor="w", pady=(0, 6))
+
+        columns = ("spar", "root_thick", "root_clear", "tip_thick", "tip_clear", "status")
+        self.tol_tree = ttk.Treeview(pad, columns=columns, show="headings", height=10)
         headings = {
-            "spar": "Spar", "root_thick": "Root thickness (mm)",
-            "root_clear": "Root clearance (mm)", "tip_thick": "Tip thickness (mm)",
+            "spar": "Spar",
+            "root_thick": "Root thickness (mm)",
+            "root_clear": "Root clearance (mm)",
+            "tip_thick": "Tip thickness (mm)",
             "tip_clear": "Tip clearance (mm)",
+            "status": "Status",
         }
         for col in columns:
-            self.calc_tree.heading(col, text=headings[col])
-            self.calc_tree.column(col, width=150, anchor="center")
-        self.calc_tree.pack(fill="x")
-        self.calc_tree.tag_configure("interference", foreground="#d1242f")
+            self.tol_tree.heading(col, text=headings[col])
+            self.tol_tree.column(col, width=135, anchor="center")
+        self.tol_tree.tag_configure("warning", background="#fff3cd", foreground="#7a5b00")
+        self.tol_tree.tag_configure("error", background="#f8d7da", foreground="#9b1c1c")
+        self.tol_tree.pack(fill="both", expand=True)
+
+    def _build_summary(self, parent):
+        pad = ttk.Frame(parent, padding=16)
+        pad.pack(fill="both", expand=True)
+
+        ttk.Label(pad, text="Wing summary", font=("", 12, "bold")).pack(anchor="w")
+        self.summary_status_var = tk.StringVar(value="OK")
+        self.summary_status_label = ttk.Label(
+            pad, textvariable=self.summary_status_var, font=("", 10, "bold")
+        )
+        self.summary_status_label.pack(anchor="w", pady=(2, 8))
+
+        columns = ("parameter", "value")
+        self.summary_tree = ttk.Treeview(pad, columns=columns, show="headings", height=18)
+        self.summary_tree.heading("parameter", text="Parameter")
+        self.summary_tree.heading("value", text="Value")
+        self.summary_tree.column("parameter", width=230, anchor="w")
+        self.summary_tree.column("value", width=460, anchor="w")
+        self.summary_tree.pack(fill="both", expand=True)
 
     # ---------- spar rows ----------
 
@@ -187,20 +265,84 @@ class AutoWingApp(tk.Tk):
 
     def _on_same_airfoil_toggle(self):
         same = self.same_airfoil.get()
-        self.naca_tip.entry.state(["disabled"] if same else ["!disabled"])
+        self.naca_tip.set_enabled(not same)
         if same:
             self.naca_tip.var.set(self.naca_root.var.get())
+
+    # ---------- taper mode ----------
+
+    def _on_chord_input_changed(self, *_):
+        if self._syncing_taper:
+            return
+        if self.taper_mode.get():
+            self._sync_taper_fields()
+        else:
+            self._sync_taper_ratio_from_tip()
+
+    def _on_taper_toggle(self):
+        self._syncing_taper = True
+        try:
+            if self.taper_mode.get():
+                self.tip_chord.set_enabled(False)
+                self.taper_ratio.set_enabled(True)
+            else:
+                self.tip_chord.set_enabled(True)
+                self.taper_ratio.set_enabled(False)
+        finally:
+            self._syncing_taper = False
+
+        if self.taper_mode.get():
+            self._sync_taper_fields()
+        else:
+            self._sync_taper_ratio_from_tip()
+
+    def _sync_taper_fields(self):
+        if not self.taper_mode.get() or self._syncing_taper:
+            return
+        self._syncing_taper = True
+        try:
+            root = self.root_chord.get()
+            ratio = self.taper_ratio.get()
+            self.tip_chord.var.set(f"{root * ratio:.6g}")
+        except (ValueError, tk.TclError):
+            pass
+        finally:
+            self._syncing_taper = False
+
+    def _sync_taper_ratio_from_tip(self):
+        if self.taper_mode.get() or self._syncing_taper:
+            return
+        self._syncing_taper = True
+        try:
+            root = self.root_chord.get()
+            tip = self.tip_chord.get()
+            if root > 0:
+                self.taper_ratio.var.set(f"{tip / root:.6g}")
+        except (ValueError, tk.TclError):
+            pass
+        finally:
+            self._syncing_taper = False
 
     # ---------- data flow ----------
 
     def _read_params(self) -> tuple[WingParams, StructureParams]:
         if self.same_airfoil.get():
             self.naca_tip.var.set(self.naca_root.var.get())
+
+        if self.taper_mode.get():
+            root_chord, tip_chord = resolve_chords(
+                self.root_chord.get(), self.tip_chord.get(), True, self.taper_ratio.get()
+            )
+        else:
+            root_chord, tip_chord = resolve_chords(
+                self.root_chord.get(), self.tip_chord.get(), False, 0.0
+            )
+
         wing = WingParams(
             naca_root=self.naca_root.get(),
             naca_tip=self.naca_tip.get(),
-            root_chord=self.root_chord.get(),
-            tip_chord=self.tip_chord.get(),
+            root_chord=root_chord,
+            tip_chord=tip_chord,
             span=self.span.get(),
             sweep_deg=self.sweep.get(),
             dihedral_deg=self.dihedral.get(),
@@ -213,9 +355,16 @@ class AutoWingApp(tk.Tk):
         )
         return wing, structure
 
+    def _read_tolerance_settings(self):
+        threshold = self.clearance_threshold.get()
+        if not math.isfinite(threshold) or threshold < 0:
+            raise ValueError("Warning threshold must be a finite number >= 0.")
+        return self.warn_clearance.get(), threshold
+
     def _refresh_preview(self):
         try:
             wing_params, struct_params = self._read_params()
+            self._warn_enabled, self._threshold = self._read_tolerance_settings()
             self._geometry = WingGeometry(wing_params)
             self._structure = StructureLayout(struct_params, self._geometry.p.semi_span())
         except Exception as exc:
@@ -230,25 +379,109 @@ class AutoWingApp(tk.Tk):
         self.fig.tight_layout()
         self.canvas.draw()
 
-        self._refresh_calculations(wing_params)
+        self._refresh_tolerances()
+        self._refresh_summary()
         self.status_var.set("Preview updated.")
 
-    def _refresh_calculations(self, wing_params: WingParams):
-        ratio = taper_ratio(wing_params)
-        self.taper_var.set(f"Taper ratio (tip/root chord): {ratio:.3f}")
-
-        self.calc_tree.delete(*self.calc_tree.get_children())
+    def _clearance_rows(self):
+        if not hasattr(self, "_geometry"):
+            return []
+        rows = []
         for i, row in enumerate(self.spar_rows):
             spar = row.to_spar()
             clearance = spar_clearance(self._geometry, spar)
-            tags = ("interference",) if not clearance.fits else ()
-            self.calc_tree.insert("", "end", tags=tags, values=(
+            status = clearance.status(self._threshold, self._warn_enabled)
+            rows.append((i, spar, clearance, status))
+        return rows
+
+    def _refresh_tolerances(self):
+        self.tol_tree.delete(*self.tol_tree.get_children())
+        warn_count = 0
+        error_count = 0
+        for i, _spar, clearance, status in self._clearance_rows():
+            tags = ()
+            if status is ClearanceStatus.ERROR:
+                tags = ("error",)
+                error_count += 1
+            elif status is ClearanceStatus.WARNING:
+                tags = ("warning",)
+                warn_count += 1
+            self.tol_tree.insert("", "end", tags=tags, values=(
                 f"Spar {i + 1}",
                 f"{clearance.root_thickness_mm:.2f}",
                 f"{clearance.root_clearance_mm:.2f}",
                 f"{clearance.tip_thickness_mm:.2f}",
                 f"{clearance.tip_clearance_mm:.2f}",
+                status.value.upper(),
             ))
+        self.tol_status_var.set(
+            f"{len(self.spar_rows)} spar(s): {warn_count} warning(s), {error_count} error(s)"
+        )
+
+    def _tolerance_summary(self):
+        rows = self._clearance_rows()
+        errors = [i for i, _s, _c, status in rows if status is ClearanceStatus.ERROR]
+        warnings = [i for i, _s, _c, status in rows if status is ClearanceStatus.WARNING]
+        if errors:
+            return ClearanceStatus.ERROR, f"ERROR - Spar {errors[0] + 1} intersects the skin"
+        if warnings:
+            return (
+                ClearanceStatus.WARNING,
+                f"WARNING - Spar {warnings[0] + 1} clearance is below "
+                f"{self._threshold:.1f} mm",
+            )
+        return ClearanceStatus.OK, "OK - all clearances pass"
+
+    def _summary_rows(self):
+        if not hasattr(self, "_geometry") or not hasattr(self, "_structure"):
+            return []
+        params = self._geometry.p
+        structure = self._structure
+        _status, message = self._tolerance_summary()
+        return [
+            ("Span", f"{full_span(params):.1f} mm"),
+            ("Semi-span", f"{params.semi_span():.1f} mm"),
+            ("Root chord", f"{params.root_chord:.1f} mm"),
+            ("Tip chord", f"{params.tip_chord:.1f} mm"),
+            ("Taper ratio", f"{taper_ratio(params):.3f}"),
+            ("Wing area", f"{wing_area(params) / 1e6:.4f} m^2"),
+            ("Aspect ratio", f"{aspect_ratio(params):.2f}"),
+            ("Mean chord", f"{mean_chord(params):.1f} mm"),
+            ("Sweep", f"{params.sweep_deg:.1f} deg"),
+            ("Dihedral", f"{params.dihedral_deg:.1f} deg"),
+            ("Twist", f"{params.twist_deg:.1f} deg"),
+            ("Root airfoil", params.naca_root),
+            ("Tip airfoil", params.naca_tip),
+            ("Ribs", f"{max(2, structure.p.rib_count)}"),
+            ("Rib spacing", f"{structure.rib_spacing():.1f} mm"),
+            ("Rib thickness", f"{structure.p.rib_thickness:.1f} mm"),
+            ("Spars", f"{len(structure.p.spars)}"),
+            ("Tolerance status", message),
+        ]
+
+    def _refresh_summary(self):
+        self.summary_tree.delete(*self.summary_tree.get_children())
+        for label, value in self._summary_rows():
+            self.summary_tree.insert("", "end", values=(label, value))
+
+        status, message = self._tolerance_summary()
+        self.summary_status_var.set(message)
+        color = {
+            ClearanceStatus.OK: "#1a7f37",
+            ClearanceStatus.WARNING: "#bf8700",
+            ClearanceStatus.ERROR: "#d1242f",
+        }[status]
+        self.summary_status_label.configure(foreground=color)
+
+    # ---------- 3D view ----------
+
+    def _reset_3d_view(self):
+        """Return the 3D preview to its original isometric orientation."""
+        self.ax_3d.view_init(elev=self.DEFAULT_3D_ELEV, azim=self.DEFAULT_3D_AZIM)
+        if hasattr(self, "canvas"):
+            self.canvas.draw_idle()
+
+    # ---------- SolidWorks ----------
 
     def _send_to_solidworks(self):
         if not hasattr(self, "_geometry"):

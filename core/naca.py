@@ -206,3 +206,17 @@ def thickness_at(airfoil: AirfoilPoints, x_frac: float) -> float:
     yu = np.interp(x_frac, ux, uy)
     yl = np.interp(x_frac, lx, ly)
     return yu - yl
+
+
+def midline_at(airfoil: AirfoilPoints, x) -> float:
+    """Local mid-thickness ordinate at chordwise position x.
+
+    x is in the airfoil's own coordinates: a fraction (0..1) for unit-chord
+    points, or millimetres for a scaled section. This is halfway between the
+    upper and lower surfaces, so it follows the camber line rather than the
+    straight chord line. For a symmetric section it is zero.
+    """
+    (ux, uy), (lx, ly) = surface_split(airfoil)
+    yu = np.interp(x, ux, uy)
+    yl = np.interp(x, lx, ly)
+    return (yu + yl) / 2.0

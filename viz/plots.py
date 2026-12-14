@@ -122,7 +122,7 @@ def plot_wing_3d(ax, geometry: WingGeometry, structure: StructureLayout, show_sp
             for ring in rings:
                 ax.plot(ring[:, 1], ring[:, 0], ring[:, 2], color=color, linewidth=1.0)
 
-            centers = np.array([geometry.point_on_chordline_3d(f, y)
+            centers = np.array([geometry.spar_center_3d(f, y)
                                  for f, y in zip(fracs, rib_ys)])
             ax.plot(centers[:, 1], centers[:, 0], centers[:, 2], color=color, linewidth=1.6)
 

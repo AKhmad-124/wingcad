@@ -1,0 +1,192 @@
+import tkinter as tk
+
+import matplotlib.pyplot as plt
+import pytest
+
+from gui.app import AutoWingApp
+
+
+@pytest.fixture(scope="module")
+def window():
+    try:
+        app = AutoWingApp()
+    except tk.TclError as exc:  # pragma: no cover - environment dependent
+        pytest.skip(f"Tk is not usable in this environment: {exc}")
+    app.update_idletasks()
+    yield app
+    app.destroy()
+    plt.close("all")
+
+
+def _reset_to_defaults(app):
+    app.taper_mode.set(False)
+    app._on_taper_toggle()
+    app.root_chord.var.set("300")
+    app.tip_chord.var.set("150")
+    app.span.var.set("1200")
+    app.sweep.var.set("8")
+    app.dihedral.var.set("3")
+    app.twist.var.set("-3")
+    app.naca_root.var.set("4415")
+    app.naca_tip.var.set("2408")
+    app.same_airfoil.set(False)
+    app.naca_tip.set_enabled(True)
+    app.rib_count.var.set("8")
+    app.rib_thickness.var.set("3")
+    app.warn_clearance.set(True)
+    app.clearance_threshold.var.set("8")
+
+    for row in list(app.spar_rows):
+        row.destroy()
+    app.spar_rows.clear()
+    app._add_spar_row(root_pct=25, tip_pct=30, diameter=6)
+    app._add_spar_row(root_pct=60, tip_pct=60, diameter=6)
+    app._refresh_preview()
+    app._reset_3d_view()
+
+
+@pytest.fixture(autouse=True)
+def clean_window(window):
+    _reset_to_defaults(window)
+    yield
+    _reset_to_defaults(window)
+
+
+def _tab_labels(app):
+    return [app.notebook.tab(tab, "text") for tab in app.notebook.tabs()]
+
+
+def _row_tags(app):
+    return [app.tol_tree.item(item, "tags") for item in app.tol_tree.get_children()]
+
+
+def _set_uniform_small_spars(app, diameter="1"):
+    for row in app.spar_rows:
+        row.root_pct.var.set("25")
+        row.tip_pct.var.set("25")
+        row.uniform_var.set(True)
+        row.diameter.var.set(diameter)
+
+
+def test_tabs_are_preview_tolerances_summary(window):
+    assert _tab_labels(window) == ["Preview", "Tolerances", "Summary"]
+
+
+def test_tolerance_warning_defaults(window):
+    assert window.warn_clearance.get() is True
+    assert float(window.clearance_threshold.var.get()) == pytest.approx(8.0)
+
+
+def test_taper_mode_computes_tip_chord_and_disables_tip_entry(window):
+    window.taper_mode.set(True)
+    window._on_taper_toggle()
+    window.root_chord.var.set("400")
+    window.taper_ratio.var.set("0.4")
+    window._sync_taper_fields()
+
+    assert window.tip_chord.entry.instate(["disabled"])
+    wing, _ = window._read_params()
+    assert wing.root_chord == pytest.approx(400.0)
+    assert wing.tip_chord == pytest.approx(160.0)
+
+
+def test_turning_taper_mode_off_reenables_tip_entry(window):
+    window.taper_mode.set(True)
+    window._on_taper_toggle()
+    window.taper_mode.set(False)
+    window._on_taper_toggle()
+
+    assert not window.tip_chord.entry.instate(["disabled"])
+
+
+def test_taper_fields_stay_in_sync_when_root_changes(window):
+    window.taper_mode.set(True)
+    window._on_taper_toggle()
+    window.taper_ratio.var.set("0.25")
+    window.root_chord.var.set("200")
+    window._sync_taper_fields()
+
+    assert float(window.tip_chord.var.get()) == pytest.approx(50.0)
+
+
+def test_clearance_table_marks_warning_below_threshold(window):
+    _set_uniform_small_spars(window, diameter="10")
+    window._refresh_preview()
+
+    tags = _row_tags(window)
+    assert len(tags) == len(window.spar_rows)
+    assert all("warning" in row for row in tags)
+    assert all("error" not in row for row in tags)
+
+
+def test_clearance_table_marks_error_for_total_intersection(window):
+    window.spar_rows[0].diameter.var.set("1000")
+    window._refresh_preview()
+
+    tags = _row_tags(window)
+    assert "error" in tags[0]
+
+
+def test_warning_toggle_off_keeps_errors_but_hides_warnings(window):
+    _set_uniform_small_spars(window, diameter="10")
+    window.warn_clearance.set(False)
+    window._refresh_preview()
+    assert all("warning" not in row for row in _row_tags(window))
+
+    window.spar_rows[0].diameter.var.set("1000")
+    window._refresh_preview()
+    assert "error" in _row_tags(window)[0]
+
+
+def test_clearance_threshold_is_used(window):
+    _set_uniform_small_spars(window, diameter="1")
+
+    window.clearance_threshold.var.set("100")
+    window._refresh_preview()
+    assert all("warning" in row for row in _row_tags(window))
+
+    window.clearance_threshold.var.set("0")
+    window._refresh_preview()
+    assert all("warning" not in row for row in _row_tags(window))
+
+
+def test_summary_has_important_wing_data(window):
+    rows = dict(window._summary_rows())
+
+    assert rows["Span"] == "1200.0 mm"
+    assert rows["Root chord"] == "300.0 mm"
+    assert rows["Tip chord"] == "150.0 mm"
+    assert rows["Taper ratio"] == "0.500"
+    assert rows["Sweep"] == "8.0 deg"
+    assert rows["Dihedral"] == "3.0 deg"
+    assert rows["Ribs"] == "8"
+    assert rows["Spars"] == "2"
+    assert "Wing area" in rows
+    assert "Aspect ratio" in rows
+    assert "Mean chord" in rows
+    assert "Tolerance status" in rows
+
+
+def test_summary_reports_error_when_spar_does_not_fit(window):
+    window.spar_rows[0].diameter.var.set("1000")
+    window._refresh_preview()
+
+    rows = dict(window._summary_rows())
+    assert rows["Tolerance status"].startswith("ERROR")
+
+
+def test_summary_reports_ok_when_warnings_disabled_and_clearances_positive(window):
+    _set_uniform_small_spars(window, diameter="1")
+    window.warn_clearance.set(False)
+    window._refresh_preview()
+
+    rows = dict(window._summary_rows())
+    assert rows["Tolerance status"].startswith("OK")
+
+
+def test_reset_3d_view_restores_default_isometric_view(window):
+    window.ax_3d.view_init(elev=10, azim=20)
+    window._reset_3d_view()
+
+    assert window.ax_3d.elev == pytest.approx(window.DEFAULT_3D_ELEV)
+    assert window.ax_3d.azim == pytest.approx(window.DEFAULT_3D_AZIM)

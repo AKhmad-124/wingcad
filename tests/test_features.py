@@ -1,0 +1,281 @@
+import math
+
+import numpy as np
+import pytest
+
+from core.calculations import (
+    ClearanceStatus,
+    SparClearance,
+    aspect_ratio,
+    clearance_status,
+    mean_chord,
+    resolve_chords,
+    taper_ratio,
+    wing_area,
+)
+from core.geometry import WingGeometry, WingParams
+from core.naca import blend_airfoils, generate, midline_at, surface_split
+from core.structure import Spar, StructureLayout, StructureParams
+
+
+# ---------- mid-thickness and spar centering ----------
+
+
+@pytest.mark.parametrize("code", ["0012", "2412", "4415", "23012"])
+@pytest.mark.parametrize("x_frac", [0.10, 0.25, 0.45, 0.70])
+def test_midline_is_between_upper_and_lower_surfaces(code, x_frac):
+    airfoil = generate(code)
+    (ux, uy), (lx, ly) = surface_split(airfoil)
+
+    upper = np.interp(x_frac, ux, uy)
+    lower = np.interp(x_frac, lx, ly)
+
+    assert midline_at(airfoil, x_frac) == pytest.approx((upper + lower) / 2.0)
+
+
+def test_midline_of_symmetric_airfoil_is_zero():
+    airfoil = generate("0012")
+    for x_frac in (0.1, 0.25, 0.5, 0.75):
+        assert midline_at(airfoil, x_frac) == pytest.approx(0.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("frac", [0.0, 0.25, 0.5, 1.0])
+def test_midline_of_blended_section(frac):
+    root = generate("4415")
+    tip = generate("2408")
+    blended = blend_airfoils(root, tip, frac)
+    (ux, uy), (lx, ly) = surface_split(blended)
+
+    for x_frac in (0.15, 0.3, 0.6):
+        upper = np.interp(x_frac, ux, uy)
+        lower = np.interp(x_frac, lx, ly)
+        assert midline_at(blended, x_frac) == pytest.approx((upper + lower) / 2.0)
+
+
+@pytest.mark.parametrize("code", ["0012", "2412", "4415", "23012"])
+@pytest.mark.parametrize("x_frac", [0.12, 0.25, 0.45, 0.70])
+def test_spar_center_is_mid_thickness_at_root(code, x_frac):
+    params = WingParams(
+        naca_root=code,
+        naca_tip=code,
+        root_chord=300.0,
+        tip_chord=300.0,
+        span=1000.0,
+        sweep_deg=0.0,
+        dihedral_deg=0.0,
+        twist_deg=0.0,
+    )
+    geometry = WingGeometry(params)
+    center = geometry.spar_center_3d(x_frac, 0.0)
+
+    (ux, uy), (lx, ly) = surface_split(geometry.root_airfoil)
+    upper = np.interp(x_frac, ux, uy)
+    lower = np.interp(x_frac, lx, ly)
+
+    assert center[0] == pytest.approx(x_frac * 300.0)
+    assert center[1] == pytest.approx(0.0)
+    assert center[2] == pytest.approx((upper + lower) / 2.0 * 300.0)
+
+
+@pytest.mark.parametrize("root_code,tip_code", [("4415", "2408"), ("0012", "0012")])
+@pytest.mark.parametrize("x_frac", [0.2, 0.35, 0.55])
+def test_spar_center_uses_blended_tip_section(root_code, tip_code, x_frac):
+    params = WingParams(
+        naca_root=root_code,
+        naca_tip=tip_code,
+        root_chord=300.0,
+        tip_chord=150.0,
+        span=1000.0,
+        sweep_deg=0.0,
+        dihedral_deg=0.0,
+        twist_deg=0.0,
+    )
+    geometry = WingGeometry(params)
+    y = geometry.p.semi_span()
+    center = geometry.spar_center_3d(x_frac, y)
+
+    section = geometry.station_at(y).airfoil
+    (ux, uy), (lx, ly) = surface_split(section)
+    x_abs = x_frac * 150.0
+    upper = np.interp(x_abs, ux, uy)
+    lower = np.interp(x_abs, lx, ly)
+
+    assert center[0] == pytest.approx(x_abs)
+    assert center[1] == pytest.approx(y)
+    assert center[2] == pytest.approx((upper + lower) / 2.0)
+
+
+@pytest.mark.parametrize("diameter", [4.0, 6.0, 9.5])
+@pytest.mark.parametrize("n", [8, 24, 64])
+def test_spar_ring_is_round_and_centered(diameter, n):
+    geometry = WingGeometry(WingParams())
+    center = geometry.spar_center_3d(0.25, 250.0)
+    ring = geometry.spar_circle_3d(0.25, 250.0, diameter, n)
+
+    # The ring repeats its first point at 2*pi to close the loop, so drop the
+    # duplicate before averaging.
+    assert np.allclose(ring[:-1].mean(axis=0), center, atol=1e-9)
+    radii = np.linalg.norm(ring - center, axis=1)
+    assert np.allclose(radii, diameter / 2.0, atol=1e-9)
+
+
+@pytest.mark.parametrize("twist", [-5.0, 0.0, 4.0])
+@pytest.mark.parametrize("sweep", [0.0, 8.0])
+@pytest.mark.parametrize("dihedral", [0.0, 3.0])
+@pytest.mark.parametrize("span_frac", [0.0, 0.4, 1.0])
+def test_spar_ring_stays_centered_under_twist_sweep_and_dihedral(
+    twist, sweep, dihedral, span_frac
+):
+    params = WingParams(
+        twist_deg=twist,
+        sweep_deg=sweep,
+        dihedral_deg=dihedral,
+        span=1000.0,
+    )
+    geometry = WingGeometry(params)
+    y = geometry.p.semi_span() * span_frac
+    center = geometry.spar_center_3d(0.3, y)
+    ring = geometry.spar_circle_3d(0.3, y, 6.0, 16)
+
+    assert np.allclose(ring[:-1].mean(axis=0), center, atol=1e-9)
+    radii = np.linalg.norm(ring - center, axis=1)
+    assert np.allclose(radii, 3.0, atol=1e-9)
+
+
+# ---------- taper / chord resolution ----------
+
+
+@pytest.mark.parametrize(
+    "root_chord,tip_chord,use_taper,ratio,expected",
+    [
+        (300.0, 150.0, False, 0.5, (300.0, 150.0)),
+        (300.0, 999.0, True, 0.5, (300.0, 150.0)),
+        (300.0, 999.0, True, 0.4, (300.0, 120.0)),
+        (200.0, 100.0, False, 0.9, (200.0, 100.0)),
+        (100.0, 50.0, True, 1.0, (100.0, 100.0)),
+        (100.0, 50.0, True, 1.5, (100.0, 150.0)),
+        (250.0, 125.0, False, 0.1, (250.0, 125.0)),
+        (120.0, 30.0, True, 0.25, (120.0, 30.0)),
+    ],
+)
+def test_resolve_chords(root_chord, tip_chord, use_taper, ratio, expected):
+    assert resolve_chords(root_chord, tip_chord, use_taper, ratio) == pytest.approx(
+        expected
+    )
+
+
+@pytest.mark.parametrize(
+    "root_chord,tip_chord,use_taper,ratio",
+    [
+        (0.0, 100.0, False, 0.5),
+        (-10.0, 100.0, False, 0.5),
+        (100.0, 0.0, False, 0.5),
+        (100.0, -1.0, False, 0.5),
+        (100.0, 50.0, True, 0.0),
+        (100.0, 50.0, True, -0.2),
+        (0.0, 50.0, True, 0.5),
+    ],
+)
+def test_resolve_chords_rejects_invalid_inputs(root_chord, tip_chord, use_taper, ratio):
+    with pytest.raises(ValueError):
+        resolve_chords(root_chord, tip_chord, use_taper, ratio)
+
+
+@pytest.mark.parametrize(
+    "root_chord,tip_chord,expected",
+    [(300.0, 150.0, 0.5), (200.0, 200.0, 1.0), (100.0, 25.0, 0.25)],
+)
+def test_taper_ratio(root_chord, tip_chord, expected):
+    params = WingParams(root_chord=root_chord, tip_chord=tip_chord)
+    assert taper_ratio(params) == pytest.approx(expected)
+
+
+# ---------- clearance classification ----------
+
+
+@pytest.mark.parametrize(
+    "clearance,threshold,warn_enabled,expected",
+    [
+        (-5.0, 8.0, True, ClearanceStatus.ERROR),
+        (-0.01, 8.0, False, ClearanceStatus.ERROR),
+        (0.0, 8.0, True, ClearanceStatus.ERROR),
+        (0.0, 8.0, False, ClearanceStatus.ERROR),
+        (0.5, 8.0, True, ClearanceStatus.WARNING),
+        (7.99, 8.0, True, ClearanceStatus.WARNING),
+        (8.0, 8.0, True, ClearanceStatus.OK),
+        (8.01, 8.0, True, ClearanceStatus.OK),
+        (0.5, 8.0, False, ClearanceStatus.OK),
+        (7.99, 8.0, False, ClearanceStatus.OK),
+        (0.5, 0.1, True, ClearanceStatus.OK),
+        (0.5, 0.0, True, ClearanceStatus.OK),
+        (12.0, 8.0, True, ClearanceStatus.OK),
+    ],
+)
+def test_clearance_status(clearance, threshold, warn_enabled, expected):
+    assert clearance_status(clearance, threshold, warn_enabled) is expected
+
+
+@pytest.mark.parametrize("threshold", [-1.0, -0.001])
+def test_clearance_status_rejects_negative_threshold(threshold):
+    with pytest.raises(ValueError):
+        clearance_status(5.0, threshold, True)
+
+
+def test_clearance_status_rejects_non_finite_clearance():
+    assert clearance_status(float("nan"), 8.0, True) is ClearanceStatus.ERROR
+    assert clearance_status(float("inf"), 8.0, True) is ClearanceStatus.OK
+
+
+@pytest.mark.parametrize(
+    "root_clear,tip_clear,threshold,warn,expected",
+    [
+        (10.0, 5.0, 8.0, True, ClearanceStatus.WARNING),
+        (5.0, 10.0, 8.0, True, ClearanceStatus.WARNING),
+        (10.0, 8.0, 8.0, True, ClearanceStatus.OK),
+        (10.0, -1.0, 8.0, True, ClearanceStatus.ERROR),
+        (-1.0, 10.0, 8.0, False, ClearanceStatus.ERROR),
+        (10.0, 5.0, 8.0, False, ClearanceStatus.OK),
+    ],
+)
+def test_spar_clearance_status_uses_worst_end(
+    root_clear, tip_clear, threshold, warn, expected
+):
+    clearance = SparClearance(
+        root_thickness_mm=20.0,
+        root_clearance_mm=root_clear,
+        tip_thickness_mm=20.0,
+        tip_clearance_mm=tip_clear,
+    )
+    assert clearance.status(threshold, warn) is expected
+
+
+# ---------- planform summary math ----------
+
+
+@pytest.mark.parametrize(
+    "root,tip,span,symmetric,area,ar,mean",
+    [
+        (300.0, 150.0, 1200.0, False, 270000.0, 1200.0**2 / 270000.0, 225.0),
+        (300.0, 150.0, 600.0, True, 270000.0, 1200.0**2 / 270000.0, 225.0),
+        (200.0, 200.0, 1000.0, False, 200000.0, 5.0, 200.0),
+        (100.0, 50.0, 1000.0, True, 150000.0, 2000.0**2 / 150000.0, 75.0),
+        (250.0, 100.0, 800.0, False, 140000.0, 800.0**2 / 140000.0, 175.0),
+        (250.0, 100.0, 400.0, True, 140000.0, 800.0**2 / 140000.0, 175.0),
+    ],
+)
+def test_wing_summary_math(root, tip, span, symmetric, area, ar, mean):
+    params = WingParams(
+        root_chord=root, tip_chord=tip, span=span, symmetric=symmetric
+    )
+    assert wing_area(params) == pytest.approx(area)
+    assert aspect_ratio(params) == pytest.approx(ar)
+    assert mean_chord(params) == pytest.approx(mean)
+
+
+@pytest.mark.parametrize(
+    "rib_count,semi_span,expected",
+    [(2, 500.0, 500.0), (5, 500.0, 125.0), (8, 600.0, 600.0 / 7.0), (1, 500.0, 500.0)],
+)
+def test_rib_spacing(rib_count, semi_span, expected):
+    structure = StructureLayout(StructureParams(rib_count=rib_count), semi_span)
+    assert structure.rib_spacing() == pytest.approx(expected)
