@@ -82,15 +82,17 @@ anything above this is easy to fit and assemble.
   and a spar-to-spar check (minimum gap column, overlap is an error)
 - Done: Summary tab: span, area, aspect ratio, mean chord, planform angles,
   rib spacing, spar count, and an overall tolerance status
-- Done (branch `gui_stringer`, GUI only): Stringers tab (before Tolerances)
-  with a section drawing, separate root and tip wood sizes (thickness and
-  length, defaults root 3 x 8 mm and tip 3 x 4 mm), a special nose stringer
-  dead center on the nose with the 3 mm side on the skin, per-stringer chord
-  position and upper/lower sides, and a show/hide checkbox. Selecting the
-  Stringers tab swaps the left panel top options from Airfoil to Stringers.
+- Done (branch `gui_stringer`): Stringers tab (before Tolerances) holds
+  everything stringer related: its own section drawing, a special nose
+  stringer dead center on the nose with its own settings, per-stringer
+  chord position, upper/lower sides, and individual root/tip thickness and
+  length (defaults root 3 x 8 mm, tip 3 x 4 mm), plus a show/hide checkbox.
   Stringers draw as rectangles in the tolerance section views and as dashed
-  lines in the planform, and tolerance checks now cover stringer poke-through
-  and stringer/spar intersections. SolidWorks stringer bodies are not built yet
+  lines in the planform, appear as rows in the tolerance table,
+  and tolerance checks cover stringer poke-through and stringer/spar
+  intersections. The SolidWorks build now also creates the stringers as
+  separate unmerged pine bodies (part-level Pine material, spars Alumina):
+  a default wing with 8 stringers builds in 22.9 s
 - Done: 3D preview uses a fixed 5x thickness vertical scale and a reset button
   restores the original isometric view
 - Done (trial branch `solidworks_trial`): SolidWorks automation
@@ -159,7 +161,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-The suite currently has 220 tests: 196 core/viz/CAD helpers and 24 GUI.
+The suite currently has 223 tests: 199 core/viz/CAD helpers and 24 GUI.
 
 Coverage highlights:
 

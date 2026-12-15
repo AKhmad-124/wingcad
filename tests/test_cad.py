@@ -1,11 +1,15 @@
 import numpy as np
 import pytest
 
+from core.geometry import WingGeometry, WingParams
 from cad.solidworks_api import (
     SolidWorksError,
     _circle_points_mm,
     _cylinder_circle_points_mm,
     _extrude_sketch,
+    _nose_profile_points,
+    _stringer_dims_at,
+    _stringer_profile_points,
     _loft_profiles,
     _make_circle_sketch,
     _make_rib_sketch,
@@ -344,3 +348,46 @@ def test_extrude_sketch_passes_depth_meters_and_no_merge():
     assert len(args) == 23
     assert args[5] == pytest.approx(0.003)  # D1 depth in meters
     assert args[17] is False  # Merge stays off: separate bodies
+
+
+# ---------- stringer profile geometry ----------
+
+
+def _flat_wing():
+    return WingGeometry(WingParams(
+        naca_root="0012", naca_tip="0012", root_chord=300.0, tip_chord=150.0,
+        span=1200.0, sweep_deg=0.0, dihedral_deg=0.0, twist_deg=0.0,
+    ))
+
+
+def _area_xz(points):
+    x, z = points[:, 0], points[:, 2]
+    return abs(float(np.sum(x[:-1] * z[1:] - x[1:] * z[:-1])) / 2.0)
+
+
+def test_stringer_profile_points_form_rectangle_below_surface():
+    geometry = _flat_wing()
+    points = _stringer_profile_points(geometry, 0.0, 0.50, "upper", 8.0, 3.0)
+
+    assert points.shape == (8, 3)
+    assert _area_xz(np.vstack([points, points[:1]])) == pytest.approx(24.0, abs=1.0)
+
+
+def test_nose_profile_points_sit_on_leading_edge():
+    geometry = _flat_wing()
+    points = _nose_profile_points(geometry, 0.0, 3.0, 8.0)
+
+    assert points.shape == (8, 3)
+    assert _area_xz(np.vstack([points, points[:1]])) == pytest.approx(24.0, abs=1.0)
+    assert points[:, 0].min() == pytest.approx(0.6, abs=0.5)
+
+
+def test_stringer_dims_interpolate_root_to_tip():
+    spec = {
+        "thickness_root": 3.0, "length_root": 8.0,
+        "thickness_tip": 3.0, "length_tip": 4.0,
+    }
+
+    assert _stringer_dims_at(spec, 0.0, 600.0) == pytest.approx((3.0, 8.0))
+    assert _stringer_dims_at(spec, 600.0, 600.0) == pytest.approx((3.0, 4.0))
+    assert _stringer_dims_at(spec, 300.0, 600.0)[1] == pytest.approx(6.0)

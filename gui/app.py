@@ -30,7 +30,7 @@ from core.calculations import (
     resolve_chords,
     spar_clearance,
     spar_pair_clearances,
-    stringer_tolerance_issues,
+    stringer_tolerance_check,
     taper_ratio,
     wing_area,
 )
@@ -60,10 +60,6 @@ class AutoWingApp(tk.Tk):
         self._warn_enabled = True
         self._threshold = 5.0
         self._hole_clearance = 1.0
-        self._stringer_root_thickness = 3.0
-        self._stringer_root_length = 8.0
-        self._stringer_tip_thickness = 3.0
-        self._stringer_tip_length = 4.0
         self._show_stringers = True
         self._stringers = []
 
@@ -103,7 +99,6 @@ class AutoWingApp(tk.Tk):
         right.add(stringer_tab, text="Stringers")
         right.add(tolerance_tab, text="Tolerances")
         right.add(summary_tab, text="Summary")
-        right.bind("<<NotebookTabChanged>>", lambda _e: self._on_tab_changed())
 
         self._build_form(form)
         self._build_preview(preview_tab)
@@ -111,30 +106,7 @@ class AutoWingApp(tk.Tk):
         self._build_tolerances(tolerance_tab)
         self._build_summary(summary_tab)
 
-    def _on_tab_changed(self):
-        """Swap the left form top section with the selected notebook tab.
-
-        On the Stringers tab the stringer size options take the place of
-        the airfoil options; on every other tab the airfoil options return.
-        """
-        if not hasattr(self, "airfoil_section"):
-            return
-        selected = self.notebook.tab(self.notebook.select(), "text")
-        if selected == "Stringers":
-            self.airfoil_section.pack_forget()
-            self.stringer_quick_section.pack(
-                anchor="w", pady=(0, 4), before=self._planform_separator
-            )
-        else:
-            self.stringer_quick_section.pack_forget()
-            self.airfoil_section.pack(
-                fill="x", pady=(0, 2), before=self._planform_separator
-            )
-
     def _build_form(self, parent):
-        # Airfoil options and stringer size options swap places in this
-        # top section depending on the selected notebook tab: Stringers
-        # tab shows the stringer sizes here, every other tab shows Airfoil.
         self.airfoil_section = ttk.Frame(parent)
         self.airfoil_section.pack(fill="x", pady=(0, 2))
         ttk.Label(self.airfoil_section, text="Airfoil", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
@@ -148,35 +120,6 @@ class AutoWingApp(tk.Tk):
 
         self.naca_tip = LabeledEntry(self.airfoil_section, "Tip NACA code", "2415", cast=str)
         self.naca_tip.pack(anchor="w", pady=2)
-
-        self.stringer_quick_section = ttk.Frame(parent)
-        ttk.Label(self.stringer_quick_section, text="Stringers", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
-        self.stringer_root_thickness = LabeledEntry(
-            self.stringer_quick_section, "Root thickness (mm)", 3.0, width=8, label_width=20
-        )
-        self.stringer_root_thickness.pack(anchor="w", pady=2)
-        self.stringer_root_thickness.entry.bind("<Return>", lambda _e: self._refresh_preview())
-        self.stringer_root_length = LabeledEntry(
-            self.stringer_quick_section, "Root length (mm)", 8.0, width=8, label_width=20
-        )
-        self.stringer_root_length.pack(anchor="w", pady=2)
-        self.stringer_root_length.entry.bind("<Return>", lambda _e: self._refresh_preview())
-        self.stringer_tip_thickness = LabeledEntry(
-            self.stringer_quick_section, "Tip thickness (mm)", 3.0, width=8, label_width=20
-        )
-        self.stringer_tip_thickness.pack(anchor="w", pady=2)
-        self.stringer_tip_thickness.entry.bind("<Return>", lambda _e: self._refresh_preview())
-        self.stringer_tip_length = LabeledEntry(
-            self.stringer_quick_section, "Tip length (mm)", 4.0, width=8, label_width=20
-        )
-        self.stringer_tip_length.pack(anchor="w", pady=2)
-        self.stringer_tip_length.entry.bind("<Return>", lambda _e: self._refresh_preview())
-
-        self.show_stringers = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            self.stringer_quick_section, text="Show stringers",
-            variable=self.show_stringers, command=self._refresh_preview,
-        ).pack(anchor="w", pady=(4, 2))
 
         self._planform_separator = ttk.Separator(parent)
         self._planform_separator.pack(fill="x", pady=8)
@@ -406,26 +349,62 @@ class AutoWingApp(tk.Tk):
 
         ttk.Label(
             pad,
-            text=("Sizes are set in the left panel while this tab is open. "
-                  "Root and tip sizes can differ (for example 8 mm long at the "
-                  "root and 4 mm at the tip)."),
+            text=("Every stringer has its own root and tip sizes (for example "
+                  "8 mm long at the root and 4 mm at the tip). The nose "
+                  "stringer has its own settings too."),
             foreground="#555",
             justify="left",
             wraplength=850,
         ).pack(anchor="w", pady=(0, 6))
 
+        self.show_stringers = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            pad, text="Show stringers", variable=self.show_stringers,
+            command=self._refresh_preview,
+        ).pack(anchor="w", pady=(2, 6))
+
+        nose_frame = ttk.Frame(pad, relief="groove", borderwidth=1, padding=6)
+        nose_frame.pack(fill="x", pady=(0, 8))
         self.nose_stringer = tk.BooleanVar(value=True)
         ttk.Checkbutton(
-            pad,
+            nose_frame,
             text="Nose stringer (dead center on the nose, 3 mm side on skin)",
             variable=self.nose_stringer,
             command=self._refresh_preview,
-        ).pack(anchor="w", pady=(2, 8))
+        ).pack(anchor="w")
+        nose_dims = ttk.Frame(nose_frame)
+        nose_dims.pack(anchor="w", pady=(4, 0))
+        self.nose_root_thickness = LabeledEntry(nose_dims, "Root T", 3.0, width=5, label_width=7)
+        self.nose_root_thickness.pack(side="left")
+        self.nose_root_length = LabeledEntry(nose_dims, "Root L", 8.0, width=5, label_width=7)
+        self.nose_root_length.pack(side="left", padx=(8, 0))
+        self.nose_tip_thickness = LabeledEntry(nose_dims, "Tip T", 3.0, width=5, label_width=7)
+        self.nose_tip_thickness.pack(side="left", padx=(8, 0))
+        self.nose_tip_length = LabeledEntry(nose_dims, "Tip L", 4.0, width=5, label_width=7)
+        self.nose_tip_length.pack(side="left", padx=(8, 0))
+        for entry in (
+            self.nose_root_thickness, self.nose_root_length,
+            self.nose_tip_thickness, self.nose_tip_length,
+        ):
+            entry.entry.bind("<Return>", lambda _e: self._refresh_preview())
 
         ttk.Separator(pad).pack(fill="x", pady=4)
         ttk.Label(pad, text="Stringer positions", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
-        self.stringer_container = ttk.Frame(pad)
-        self.stringer_container.pack(fill="x", pady=2)
+        scroll_frame = ttk.Frame(pad)
+        scroll_frame.pack(fill="x", pady=2)
+        rows_canvas = tk.Canvas(scroll_frame, height=190, highlightthickness=0)
+        rows_scrollbar = ttk.Scrollbar(
+            scroll_frame, orient="vertical", command=rows_canvas.yview
+        )
+        self.stringer_container = ttk.Frame(rows_canvas)
+        self.stringer_container.bind(
+            "<Configure>",
+            lambda e: rows_canvas.configure(scrollregion=rows_canvas.bbox("all")),
+        )
+        rows_canvas.create_window((0, 0), window=self.stringer_container, anchor="nw")
+        rows_canvas.configure(yscrollcommand=rows_scrollbar.set)
+        rows_canvas.pack(side="left", fill="both", expand=True)
+        rows_scrollbar.pack(side="right", fill="y")
         ttk.Button(
             pad, text="+ Add stringer", command=lambda: self._add_stringer_row()
         ).pack(anchor="w", pady=(4, 0))
@@ -473,51 +452,46 @@ class AutoWingApp(tk.Tk):
         self._add_stringer_row(position_pct=50, upper=True, lower=True)
         self._add_stringer_row(position_pct=80, upper=False, lower=True)
 
-    def _read_stringer_settings(self):
-        dims = (
-            self.stringer_root_thickness.get(),
-            self.stringer_root_length.get(),
-            self.stringer_tip_thickness.get(),
-            self.stringer_tip_length.get(),
-        )
+    def _validate_stringer_dims(self, values, label_prefix="Stringer"):
         labels = ("root thickness", "root length", "tip thickness", "tip length")
-        for label, value in zip(labels, dims):
+        for label, value in zip(labels, values):
             if not math.isfinite(value) or value <= 0:
-                raise ValueError(f"Stringer {label} must be a finite number above zero.")
+                raise ValueError(f"{label_prefix} {label} must be a finite number above zero.")
+
+    def _read_stringer_settings(self):
         stringers = []
         if self.nose_stringer.get():
+            nose_dims = (
+                self.nose_root_thickness.get(),
+                self.nose_root_length.get(),
+                self.nose_tip_thickness.get(),
+                self.nose_tip_length.get(),
+            )
+            self._validate_stringer_dims(nose_dims, "Nose stringer")
             stringers.append({
                 "frac": 0.0, "upper": True, "lower": True,
                 "edge": True, "nose": True,
+                "thickness_root": nose_dims[0], "length_root": nose_dims[1],
+                "thickness_tip": nose_dims[2], "length_tip": nose_dims[3],
             })
         for row in self.stringer_rows:
-            frac, upper, lower, edge = row.to_stringer()
+            spec = row.to_stringer()
+            frac = spec["frac"]
             if not math.isfinite(frac) or not 0.0 <= frac <= 1.0:
                 raise ValueError("Stringer position must be between 0 and 100 % chord.")
-            if not (upper or lower):
+            if not (spec["upper"] or spec["lower"]):
                 raise ValueError("Each stringer needs Upper, Lower, or both selected.")
-            stringers.append({
-                "frac": frac, "upper": upper, "lower": lower,
-                "edge": edge, "nose": False,
-            })
-        root_thickness, root_length, tip_thickness, tip_length = dims
-        return (
-            root_thickness, root_length, tip_thickness, tip_length,
-            self.show_stringers.get(), stringers,
-        )
+            self._validate_stringer_dims((
+                spec["thickness_root"], spec["length_root"],
+                spec["thickness_tip"], spec["length_tip"],
+            ))
+            stringers.append(spec)
+        return self.show_stringers.get(), stringers
 
     def _stringer_drawings(self):
         if not self._show_stringers:
             return None
-        drawings = []
-        for spec in self._stringers:
-            item = dict(spec)
-            item["thickness_root"] = self._stringer_root_thickness
-            item["length_root"] = self._stringer_root_length
-            item["thickness_tip"] = self._stringer_tip_thickness
-            item["length_tip"] = self._stringer_tip_length
-            drawings.append(item)
-        return drawings
+        return [dict(spec) for spec in self._stringers]
 
     def _draw_stringer_sections(self):
         if not hasattr(self, "str_fig") or not hasattr(self, "_geometry"):
@@ -659,14 +633,7 @@ class AutoWingApp(tk.Tk):
             self._warn_enabled, self._threshold, self._hole_clearance = (
                 self._read_tolerance_settings()
             )
-            (
-                self._stringer_root_thickness,
-                self._stringer_root_length,
-                self._stringer_tip_thickness,
-                self._stringer_tip_length,
-                self._show_stringers,
-                self._stringers,
-            ) = self._read_stringer_settings()
+            self._show_stringers, self._stringers = self._read_stringer_settings()
             self._geometry = WingGeometry(wing_params)
             self._structure = StructureLayout(struct_params, self._geometry.p.semi_span())
         except Exception as exc:
@@ -707,18 +674,17 @@ class AutoWingApp(tk.Tk):
             self._geometry, [row.to_spar() for row in self.spar_rows]
         )
 
-    def _stringer_issues(self):
+    def _stringer_check(self):
         if not hasattr(self, "_geometry"):
-            return []
-        return stringer_tolerance_issues(
+            return [], []
+        return stringer_tolerance_check(
             self._geometry,
             self._stringers,
             [row.to_spar() for row in self.spar_rows],
-            self._stringer_root_thickness,
-            self._stringer_root_length,
-            self._stringer_tip_thickness,
-            self._stringer_tip_length,
         )
+
+    def _stringer_issues(self):
+        return self._stringer_check()[1]
 
     def _refresh_tolerances(self):
         self.tol_tree.delete(*self.tol_tree.get_children())
@@ -734,7 +700,7 @@ class AutoWingApp(tk.Tk):
                 if rank[status] > rank.get(pair_status.get(idx, ClearanceStatus.OK), 0):
                     pair_status[idx] = status
 
-        stringer_issues = self._stringer_issues()
+        stringer_rows, stringer_issues = self._stringer_check()
         stringer_spar_errors = {
             issue.spar_index for issue in stringer_issues
             if issue.kind == "spar_intersection" and issue.spar_index is not None
@@ -766,6 +732,27 @@ class AutoWingApp(tk.Tk):
                 gap_text,
                 status.value.upper(),
             ))
+
+        def _fmt(value):
+            return "-" if value is None else f"{value:.2f}"
+
+        for srow in stringer_rows:
+            if srow.side == "nose":
+                label = "Nose stringer"
+            else:
+                side_label = "U" if srow.side == "upper" else "L"
+                label = f"Str {srow.frac * 100:.0f}% {side_label}"
+            tags = ("error",) if srow.status is ClearanceStatus.ERROR else ()
+            self.tol_tree.insert("", "end", tags=tags, values=(
+                label,
+                _fmt(srow.root_thickness_mm),
+                _fmt(srow.root_remaining_mm),
+                _fmt(srow.tip_thickness_mm),
+                _fmt(srow.tip_remaining_mm),
+                _fmt(srow.min_spar_gap_mm),
+                srow.status.value.upper(),
+            ))
+
         if pair_rows:
             worst = min(pair_rows, key=lambda p: p.gap_mm)
             pair_text = (
@@ -881,9 +868,7 @@ class AutoWingApp(tk.Tk):
             ("Rib spacing", f"{structure.rib_spacing():.1f} mm"),
             ("Rib thickness", f"{structure.p.rib_thickness:.1f} mm"),
             ("Spars", f"{len(structure.p.spars)}"),
-            ("Stringers", f"{len(self._stringers)}, root {self._stringer_root_thickness:.1f} x "
-                          f"{self._stringer_root_length:.1f} mm, tip {self._stringer_tip_thickness:.1f} x "
-                          f"{self._stringer_tip_length:.1f} mm, "
+            ("Stringers", f"{len(self._stringers)} (per-stringer sizes), "
                           f"{'shown' if self._show_stringers else 'hidden'}"),
             ("Spar hole clearance", f"{self._hole_clearance:.1f} mm added to spar diameter"),
             ("Minimum spar gap", spar_gap_text),
@@ -954,6 +939,7 @@ class AutoWingApp(tk.Tk):
                     session, self._geometry, self._structure,
                     status_cb=queue_status,
                     spar_hole_clearance_mm=self._hole_clearance,
+                    stringers=self._stringer_drawings(),
                 )
                 queue_status("Wing sent to SolidWorks.")
             except Exception as exc:

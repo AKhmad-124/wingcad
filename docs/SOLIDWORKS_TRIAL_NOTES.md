@@ -327,36 +327,66 @@ Further speed would need fewer, larger features, not faster calls.
 
 ## Stringers GUI (2026-12-15, branch gui_stringer)
 
-GUI only so far. SolidWorks stringer bodies are not built yet.
-
 - Wood sheet is 3 mm thick (same laser-cut sheet as the ribs). A stringer
   cross-section is a rectangle: thickness by a user length.
-- Root and tip sizes are separate options because a real stringer tapers:
-  defaults are root 3 x 8 mm and tip 3 x 4 mm (thickness x length).
+- Every stringer has its own settings (no shared global size): per-stringer
+  root and tip thickness and length, defaults root 3 x 8 mm and tip
+  3 x 4 mm (thickness x length), because a real stringer tapers.
   Drawings and checks select or interpolate per section accordingly.
 - Default orientation: the long side lies on the skin (more glue area),
   thickness into the wing. Exception at the sharp nose: the 3 mm side lies on
   the skin and the long side points into the wing.
 - The nose stringer is special: one piece dead center on the nose with its
-  own checkbox, fixed position and orientation, unlike the regular rows.
-- Tab order is Preview, Stringers, Tolerances, Summary. Selecting the
-  Stringers tab swaps the left panel top section from Airfoil options to
-  stringer size options (root/tip thickness and length, Show stringers);
-  other tabs show Airfoil again.
+  own checkbox and its own root/tip thickness and length settings, unlike
+  the regular rows.
+- Tab order is Preview, Stringers, Tolerances, Summary. Everything
+  stringer-related lives in the Stringers tab (rolled back: no left-panel
+  swap; Airfoil options stay visible on every tab).
 - Default regular rows: 20% upper, 25% lower, 50% upper+lower, 80% lower
   only (side still to be decided by the user). Each row edits position %
-  chord, upper and lower sides, and nose orientation, and can be added
-  or removed.
+  chord, upper and lower sides, nose orientation, and its own root/tip
+  sizes, and can be added or removed. Rows live in a scrollable list so
+  many stringers fit above the drawing.
 - Drawings: rectangles in the Tolerances root/tip sections and in the
   Stringers tab section drawing (`viz.plots.stringer_rectangle_3d` and
   `nose_stringer_rectangle_3d`, width along the surface tangent, depth
   along the inward normal), plus dashed lines in the planform. Hidden
   when Show stringers is off.
-- Tolerance checks (`core.calculations.stringer_tolerance_issues`):
+- Tolerance checks (`core.calculations.stringer_tolerance_check`):
   poke-through when stringer depth exceeds local airfoil thickness at
   root or tip, stringer rectangles intersecting spar circles, and
   stringer rectangles intersecting each other. Any issue is an ERROR in
   the tolerance summary; spar intersections also mark that spar row.
+  Per-stringer rows appear in the Tolerances table itself (thickness and
+  remaining material at root and tip, minimum spar gap, status), not
+  just in the status line.
+
+## Stringers in SolidWorks (2026-12-15)
+
+`build_wing_part(..., stringers=[...])` now builds each stringer side as
+its own unmerged loft body through rectangle profiles at the root, a
+middle rib, and the tip (3 profiles are enough with the usual taper and
+twist; the outer face is offset 0.6 mm below the skin surface so loft
+interpolation can never poke through). The GUI passes its stringer
+specs (including nose) when Show stringers is on.
+
+Material speed tradeoff, measured: assigning a named material per body
+costs about 1.1 s per body on a 19-body document (21 s batch measured,
+with selection, without selection, with feature tree off, and with
+CommandInProgress on; the cost is a per-feature recompute inside
+SolidWorks). Part-level material assignment is one fast call (0.13 s)
+but does not propagate to per-body readback. Current build therefore
+sets the part material to Pine once and assigns Alumina per spar body
+only. Wood bodies carry no per-body material override. If per-body
+named materials on every wood body are ever required again, expect
+roughly +1 s per body on top of geometry time.
+
+Timed run with 8 stringer bodies (nose plus regulars, per-stringer
+sizes) on the default wing: **build 22.9 s**, 37.9 s including
+SLDPRT and STEP save, 19 bodies total, all feature errors 0, spar
+materials Alumina, zero spar-stringer interference pairs in SolidWorks.
+Geometry alone (before materials) finished stringers at 19.8 s in the
+previous unoptimized-materials run.
 
 ## Remaining work
 

@@ -77,7 +77,8 @@ class StringerRow(ttk.Frame):
     unchecked is the flat default with the long side flat on the skin."""
 
     def __init__(self, parent, on_remove, position_pct=50, upper=True, lower=False,
-                 edge_to_skin=False):
+                 edge_to_skin=False, root_thickness=3.0, root_length=8.0,
+                 tip_thickness=3.0, tip_length=4.0):
         super().__init__(parent, relief="groove", borderwidth=1, padding=4)
         self._on_remove = on_remove
 
@@ -99,14 +100,30 @@ class StringerRow(ttk.Frame):
         )
         self.position_pct.pack(anchor="w", pady=1)
 
+        dims = ttk.Frame(self)
+        dims.pack(anchor="w", pady=1)
+        self.root_thickness = LabeledEntry(dims, "Root T", root_thickness, width=5, label_width=7)
+        self.root_thickness.pack(side="left")
+        self.root_length = LabeledEntry(dims, "Root L", root_length, width=5, label_width=7)
+        self.root_length.pack(side="left", padx=(8, 0))
+        self.tip_thickness = LabeledEntry(dims, "Tip T", tip_thickness, width=5, label_width=7)
+        self.tip_thickness.pack(side="left", padx=(8, 0))
+        self.tip_length = LabeledEntry(dims, "Tip L", tip_length, width=5, label_width=7)
+        self.tip_length.pack(side="left", padx=(8, 0))
+
     def _remove(self):
         self._on_remove(self)
 
     def to_stringer(self):
-        """Return (chord fraction, upper, lower, edge_to_skin)."""
-        return (
-            self.position_pct.get() / 100.0,
-            self.upper_var.get(),
-            self.lower_var.get(),
-            self.edge_var.get(),
-        )
+        """Return this stringer's spec dict (own root/tip sizes)."""
+        return {
+            "frac": self.position_pct.get() / 100.0,
+            "upper": self.upper_var.get(),
+            "lower": self.lower_var.get(),
+            "edge": self.edge_var.get(),
+            "nose": False,
+            "thickness_root": self.root_thickness.get(),
+            "length_root": self.root_length.get(),
+            "thickness_tip": self.tip_thickness.get(),
+            "length_tip": self.tip_length.get(),
+        }

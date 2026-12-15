@@ -451,9 +451,19 @@ def test_nose_stringer_rectangle_sits_dead_center_on_nose():
 
 def _stringer_issues_for(specs, spars, root_t=3.0, root_l=8.0, tip_t=3.0, tip_l=4.0):
     geometry = _flat_geometry()
-    return stringer_tolerance_issues(
-        geometry, specs, spars, root_t, root_l, tip_t, tip_l
-    )
+    with_dims = []
+    for spec in specs:
+        if isinstance(spec, dict):
+            item = dict(spec)
+        else:
+            frac, upper, lower, edge = spec[:4]
+            item = {"frac": frac, "upper": upper, "lower": lower, "edge": edge, "nose": False}
+        item.setdefault("thickness_root", root_t)
+        item.setdefault("length_root", root_l)
+        item.setdefault("thickness_tip", tip_t)
+        item.setdefault("length_tip", tip_l)
+        with_dims.append(item)
+    return stringer_tolerance_issues(geometry, with_dims, spars)
 
 
 def test_stringer_tolerance_defaults_have_no_issues():

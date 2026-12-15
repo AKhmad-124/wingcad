@@ -59,6 +59,7 @@ import time
 import numpy as np
 
 from core.geometry import WingGeometry
+from core.naca import midline_at, surface_split
 from core.structure import StructureLayout
 
 try:
@@ -83,6 +84,7 @@ PROFILE_MAX_POINTS = 64       # spline points kept per airfoil profile sketch
 SLOT_ARC_POINTS = 8           # spline points per semicircle end of a spar slot
 RIB_BASE_PLANE = "Right Plane"  # XZ plane (y = 0) in the default template
 SKIN_TRANSPARENCY = 0.6       # 0 = opaque, 1 = fully transparent
+STRINGER_SKIN_OFFSET_MM = 0.6  # stringer outer face sits this far below skin surface
 RIB_MATERIAL = "Pine"
 SPAR_MATERIAL = "Alumina"
 _MATERIAL_DB_CANDIDATES = [
@@ -478,6 +480,98 @@ def _make_circle_sketch(model, center_mm, radius_mm: float) -> str:
     return _make_spline_sketch(model, _circle_points_mm(center_mm, radius_mm))
 
 
+def _stringer_dims_at(spec, y: float, semi_span: float):
+    """(thickness, length) for a stringer spec at span position y.
+
+    Specs with root/tip sizes interpolate linearly along the span (a
+    tapered stringer). Constant specs use their single size everywhere.
+    """
+    if isinstance(spec, dict) and "thickness_root" in spec:
+        span_frac = 0.0 if semi_span <= 0 else min(max(y / semi_span, 0.0), 1.0)
+        thickness = spec["thickness_root"] + span_frac * (
+            spec["thickness_tip"] - spec["thickness_root"]
+        )
+        length = spec["length_root"] + span_frac * (
+            spec["length_tip"] - spec["length_root"]
+        )
+        return float(thickness), float(length)
+    if isinstance(spec, dict):
+        return float(spec["thickness"]), float(spec["length"])
+    return float(spec[4]), float(spec[5])
+
+
+def _rectangle_perimeter_points(corners):
+    """Corners plus edge midpoints: a spline through these stays rectangular."""
+    points = []
+    for i in range(len(corners)):
+        a = np.asarray(corners[i], dtype=float)
+        b = np.asarray(corners[(i + 1) % len(corners)], dtype=float)
+        points.append(a)
+        points.append((a + b) / 2.0)
+    return np.array(points)
+
+
+def _transform_section_points(geometry, station, y, corners_local):
+    points = []
+    for x_local, z_local in corners_local:
+        x3, z3 = geometry._transform_local(
+            float(x_local), float(z_local), station.chord, station.twist_deg, y
+        )
+        points.append([float(x3), float(y), float(z3)])
+    return _rectangle_perimeter_points(points)
+
+
+def _stringer_profile_points(geometry, y, frac, side, width_mm, depth_mm):
+    """3D rectangle profile for one stringer side at one station.
+
+    The outer face sits STRINGER_SKIN_OFFSET_MM below the skin surface so
+    loft interpolation between stations can never poke through the skin.
+    """
+    station = geometry.station_at(y)
+    section = station.airfoil
+    (ux, uy), (lx, ly) = surface_split(section)
+    xs, zs = (ux, uy) if side == "upper" else (lx, ly)
+    chord = float(xs.max())
+    x = min(max(float(frac), 0.0), 1.0) * chord
+    eps = 0.01 * chord
+    x1, x2 = max(0.0, x - eps), min(chord, x + eps)
+    p1 = np.array([x1, float(np.interp(x1, xs, zs))])
+    p2 = np.array([x2, float(np.interp(x2, xs, zs))])
+    point = np.array([x, float(np.interp(x, xs, zs))])
+    tangent = p2 - p1
+    norm = float(np.linalg.norm(tangent))
+    tangent = tangent / norm if norm > 0 else np.array([1.0, 0.0])
+    inward = np.array([tangent[1], -tangent[0]]) if side == "upper" else np.array([-tangent[1], tangent[0]])
+    base = point + inward * STRINGER_SKIN_OFFSET_MM
+    width = float(width_mm)
+    depth = float(depth_mm)
+    corners = [
+        base - (width / 2.0) * tangent,
+        base + (width / 2.0) * tangent,
+        base + (width / 2.0) * tangent + depth * inward,
+        base - (width / 2.0) * tangent + depth * inward,
+    ]
+    return _transform_section_points(geometry, station, y, corners)
+
+
+def _nose_profile_points(geometry, y, thickness_mm, length_mm):
+    """3D rectangle profile for the nose stringer at one station."""
+    station = geometry.station_at(y)
+    section = station.airfoil
+    (ux, _uy), (lx, _ly) = surface_split(section)
+    x_le = float(min(ux.min(), lx.min())) + STRINGER_SKIN_OFFSET_MM
+    z_mid = float(midline_at(section, x_le))
+    half = float(thickness_mm) / 2.0
+    length = float(length_mm)
+    corners = [
+        (x_le, z_mid - half),
+        (x_le + length, z_mid - half),
+        (x_le + length, z_mid + half),
+        (x_le, z_mid + half),
+    ]
+    return _transform_section_points(geometry, station, y, corners)
+
+
 def _datum_plane_at(model, offset_mm: float, tracker: _NameTracker | None = None) -> str:
     """Name of a datum plane parallel to the Right Plane at this span offset.
 
@@ -801,7 +895,7 @@ class SolidWorksSession:
 
 def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
                     structure: StructureLayout, status_cb=None,
-                    spar_hole_clearance_mm: float = 1.0):
+                    spar_hole_clearance_mm: float = 1.0, stringers=None):
     """Build the wing with redraws suppressed, then restore the UI.
 
     Profiling showed feature-tree snapshots and repeated forced rebuilds
@@ -820,6 +914,7 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
             session, geometry, structure,
             status_cb=status_cb,
             spar_hole_clearance_mm=spar_hole_clearance_mm,
+            stringers=stringers,
         )
     finally:
         try:
@@ -830,7 +925,7 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
 
 def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
                     structure: StructureLayout, status_cb=None,
-                    spar_hole_clearance_mm: float = 1.0):
+                    spar_hole_clearance_mm: float = 1.0, stringers=None):
     """Build the wing in SolidWorks: skin loft, rib base extrudes, spar lofts.
 
     Nothing is merged: the skin, every rib, and every spar stay their own
@@ -940,11 +1035,67 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
             material_assignments.append((body_name, SPAR_MATERIAL))
         report(f"  spar {i + 1}/{len(structure.p.spars)} done")
 
-    for body_name in _apply_body_materials(model, material_assignments):
+    if stringers:
+        report("Building stringers...")
+        # Three profiles per stringer (root, middle rib, tip) keep the loft
+        # on the curved skin path without a sketch per rib. Combined with
+        # the small skin offset in the profiles, interpolation between
+        # stations stays inside the skin.
+        profile_ys = sorted({
+            rib_ys[0], rib_ys[len(rib_ys) // 2], rib_ys[-1],
+        }) if rib_ys else [0.0, semi]
+        stringer_count = 0
+        for spec in stringers:
+            if isinstance(spec, dict):
+                frac = float(spec.get("frac", 0.0))
+                upper = bool(spec.get("upper", True))
+                lower = bool(spec.get("lower", False))
+                edge = bool(spec.get("edge", False))
+                nose = bool(spec.get("nose", False))
+            else:
+                frac, upper, lower, edge = spec[:4]
+                nose = False
+            sides = ["nose"] if nose else (
+                (["upper"] if upper else []) + (["lower"] if lower else [])
+            )
+            for side in sides:
+                profile_names = []
+                for y in profile_ys:
+                    thickness, length = _stringer_dims_at(spec, y, semi)
+                    if nose:
+                        points = _nose_profile_points(geometry, y, thickness, length)
+                    else:
+                        width = thickness if edge else length
+                        depth = length if edge else thickness
+                        points = _stringer_profile_points(
+                            geometry, y, frac, side, width, depth
+                        )
+                    profile_names.append(_make_spline_sketch(model, points, tracker=tracker))
+                stringer_feature = _loft_profiles(model, *profile_names, merge=False)
+                body_name = _feature_name(stringer_feature)
+                if body_name is not None:
+                    material_assignments.append((body_name, RIB_MATERIAL))
+                stringer_count += 1
+                report(f"  stringer {stringer_count} done ({side})")
+
+    # Materials, speed edition: assigning a named material per body costs
+    # about a second per body on a large document (measured 21 s for 19
+    # bodies) because each assignment recomputes that feature. With many
+    # stringers that alone breaks the time budget. So the wood material is
+    # set once at part level, and only the spars (the different material)
+    # are assigned per body.
+    try:
+        _wrap(model, "IPartDoc").SetMaterialPropertyName2(
+            "Default", _material_database(), RIB_MATERIAL
+        )
+    except Exception as exc:
+        report(f"  warning: could not set part material {RIB_MATERIAL} ({exc})")
+    spar_assignments = [a for a in material_assignments if a[1] == SPAR_MATERIAL]
+    for body_name in _apply_body_materials(model, spar_assignments):
         report(f"  warning: could not set material on body {body_name}")
 
     try:
-        model.ForceRebuild3(False)
+        model.EditRebuild3()
     except Exception:
         pass
     try:

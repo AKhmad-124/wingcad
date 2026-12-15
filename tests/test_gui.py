@@ -37,10 +37,10 @@ def _reset_to_defaults(app):
     app.warn_clearance.set(True)
     app.clearance_threshold.var.set("5")
     app.hole_clearance.var.set("1")
-    app.stringer_root_thickness.var.set("3")
-    app.stringer_root_length.var.set("8")
-    app.stringer_tip_thickness.var.set("3")
-    app.stringer_tip_length.var.set("4")
+    app.nose_root_thickness.var.set("3")
+    app.nose_root_length.var.set("8")
+    app.nose_tip_thickness.var.set("3")
+    app.nose_tip_length.var.set("4")
     app.show_stringers.set(True)
     app.nose_stringer.set(True)
     app._reset_stringers_to_defaults()
@@ -97,11 +97,16 @@ def test_default_example_has_no_tolerance_warnings(window):
 
 
 def test_stringer_defaults(window):
-    root_t, root_l, tip_t, tip_l, show, stringers = window._read_stringer_settings()
+    show, stringers = window._read_stringer_settings()
 
-    assert (root_t, root_l, tip_t, tip_l) == pytest.approx((3.0, 8.0, 3.0, 4.0))
     assert show is True
+    assert window.nose_root_thickness.get() == pytest.approx(3.0)
+    assert window.nose_root_length.get() == pytest.approx(8.0)
+    assert window.nose_tip_thickness.get() == pytest.approx(3.0)
+    assert window.nose_tip_length.get() == pytest.approx(4.0)
     assert stringers[0]["nose"] is True  # dead-center nose stringer first
+    assert stringers[0]["thickness_root"] == pytest.approx(3.0)
+    assert stringers[0]["length_tip"] == pytest.approx(4.0)
     assert [
         (s["frac"], s["upper"], s["lower"], s["edge"]) for s in stringers[1:]
     ] == [
@@ -110,6 +115,12 @@ def test_stringer_defaults(window):
         (pytest.approx(0.50), True, True, False),   # 50% upper and lower
         (pytest.approx(0.80), False, True, False),  # 80% lower (side to be decided)
     ]
+    # Every regular stringer carries its own root/tip sizes.
+    for spec in stringers[1:]:
+        assert spec["thickness_root"] == pytest.approx(3.0)
+        assert spec["length_root"] == pytest.approx(8.0)
+        assert spec["thickness_tip"] == pytest.approx(3.0)
+        assert spec["length_tip"] == pytest.approx(4.0)
 
 
 def test_show_stringers_toggle_hides_tolerance_rectangles(window):
@@ -121,17 +132,11 @@ def test_show_stringers_toggle_hides_tolerance_rectangles(window):
     assert window._stringer_drawings() is None
 
 
-def test_stringers_tab_swaps_left_panel_sections(window):
+def test_airfoil_options_stay_visible_on_stringers_tab(window):
     try:
         window.notebook.select(1)  # Stringers tab
         window.update()
-        assert not window.airfoil_section.winfo_ismapped()
-        assert window.stringer_quick_section.winfo_ismapped()
-
-        window.notebook.select(0)  # back to Preview
-        window.update()
         assert window.airfoil_section.winfo_ismapped()
-        assert not window.stringer_quick_section.winfo_ismapped()
     finally:
         window.notebook.select(0)
         window.update()
@@ -150,8 +155,8 @@ def test_stringer_intersecting_spar_is_tolerance_error(window):
     row = window.stringer_rows[0]
     row.position_pct.var.set("25")
     row.edge_var.set(True)
-    window.stringer_root_length.var.set("22")
-    window.stringer_tip_length.var.set("22")
+    row.root_length.var.set("22")
+    row.tip_length.var.set("22")
     window._refresh_preview()
 
     assert "error" in _row_tags(window)[0]
@@ -234,7 +239,7 @@ def test_clearance_table_marks_warning_below_threshold(window):
     _set_uniform_small_spars(window, diameter="14")
     window._refresh_preview()
 
-    tags = _row_tags(window)
+    tags = _row_tags(window)[:len(window.spar_rows)]
     assert len(tags) == len(window.spar_rows)
     assert all("warning" in row for row in tags)
     assert all("error" not in row for row in tags)
@@ -243,7 +248,7 @@ def test_clearance_table_marks_warning_below_threshold(window):
 def test_spar_gap_column_shows_positive_gap_for_default_example(window):
     values = [
         window.tol_tree.item(item, "values")
-        for item in window.tol_tree.get_children()
+        for item in window.tol_tree.get_children()[:len(window.spar_rows)]
     ]
 
     gaps = [float(row[5]) for row in values]
@@ -261,7 +266,7 @@ def test_spar_on_spar_overlap_is_error(window):
         row.diameter.var.set("10")
     window._refresh_preview()
 
-    tags = _row_tags(window)
+    tags = _row_tags(window)[:len(window.spar_rows)]
     assert all("error" in row for row in tags)
 
     rows = dict(window._summary_rows())
@@ -293,11 +298,11 @@ def test_clearance_threshold_is_used(window):
 
     window.clearance_threshold.var.set("100")
     window._refresh_preview()
-    assert all("warning" in row for row in _row_tags(window))
+    assert all("warning" in row for row in _row_tags(window)[:len(window.spar_rows)])
 
     window.clearance_threshold.var.set("0")
     window._refresh_preview()
-    assert all("warning" not in row for row in _row_tags(window))
+    assert all("warning" not in row for row in _row_tags(window)[:len(window.spar_rows)])
 
 
 def test_summary_has_important_wing_data(window):

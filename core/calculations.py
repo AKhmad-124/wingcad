@@ -395,74 +395,119 @@ def _polygons_intersect(first, second):
     return _point_in_convex_polygon(first[0], second) or _point_in_convex_polygon(second[0], first)
 
 
-def stringer_tolerance_issues(geometry: WingGeometry, stringers, spars,
-                              root_thickness_mm: float, root_length_mm: float,
-                              tip_thickness_mm: float, tip_length_mm: float) -> list[StringerIssue]:
-    """Errors for stringer fit at the root and tip sections.
+@dataclass
+class StringerToleranceRow:
+    frac: float
+    side: str  # "upper", "lower", or "nose"
+    root_thickness_mm: float | None
+    root_remaining_mm: float | None
+    tip_thickness_mm: float | None
+    tip_remaining_mm: float | None
+    min_spar_gap_mm: float | None = None
+    status: ClearanceStatus = ClearanceStatus.OK
 
-    Checks, per section: stringer depth against local airfoil thickness
-    (poke-through), stringer rectangles against spar circles, and
-    stringer rectangles against each other. Root and tip use their own
-    thickness/length options because a real stringer tapers (for example
-    8 mm long at the root and 4 mm at the tip). Rectangles use the same
-    width/depth convention as the GUI drawings: flat orientation is
-    width = length along the skin and depth = thickness into the wing;
-    nose orientation swaps them. The special nose stringer is one
-    rectangle dead center on the leading edge.
+
+def _stringer_dims(spec, section_name: str):
+    """(thickness, length) for one stringer spec at the root or tip.
+
+    Every stringer carries its own root and tip sizes (a real stringer
+    tapers). Legacy specs with a single thickness/length use those at
+    both ends. Tuple specs without dimensions use the defaults
+    3 x 8 mm at the root and 3 x 4 mm at the tip.
     """
-    dims = {
-        "root": (float(root_thickness_mm), float(root_length_mm)),
-        "tip": (float(tip_thickness_mm), float(tip_length_mm)),
-    }
-    for label, (thickness_value, length_value) in dims.items():
-        if not (math.isfinite(thickness_value) and thickness_value > 0):
-            raise ValueError(f"Stringer {label} thickness must be above zero.")
-        if not (math.isfinite(length_value) and length_value > 0):
-            raise ValueError(f"Stringer {label} length must be above zero.")
+    if isinstance(spec, dict):
+        if f"thickness_{section_name}" in spec:
+            thickness = float(spec[f"thickness_{section_name}"])
+            length = float(spec[f"length_{section_name}"])
+        elif "thickness" in spec:
+            thickness = float(spec["thickness"])
+            length = float(spec["length"])
+        else:
+            thickness, length = (3.0, 8.0) if section_name == "root" else (3.0, 4.0)
+    else:
+        thickness, length = (3.0, 8.0) if section_name == "root" else (3.0, 4.0)
+    if not (math.isfinite(thickness) and thickness > 0):
+        raise ValueError(f"Stringer {section_name} thickness must be above zero.")
+    if not (math.isfinite(length) and length > 0):
+        raise ValueError(f"Stringer {section_name} length must be above zero.")
+    return thickness, length
 
+
+def stringer_tolerance_check(geometry: WingGeometry, stringers, spars):
+    """Per-stringer tolerance rows plus the error list, at root and tip.
+
+    Checks: stringer depth against local airfoil thickness
+    (poke-through), stringer rectangles against spar circles, and
+    stringer rectangles against each other. Each stringer uses its own
+    root/tip thickness and length. Flat orientation is width = length
+    along the skin and depth = thickness into the wing; nose orientation
+    swaps them. The special nose stringer is one rectangle dead center
+    on the leading edge and has no thickness-remaining value.
+    """
     sections = [
         ("root", geometry.root_airfoil, geometry.p.root_chord),
         ("tip", geometry.tip_airfoil, geometry.p.tip_chord),
     ]
     issues: list[StringerIssue] = []
+    rows: list[StringerToleranceRow] = []
+    row_by_key = {}
 
-    for spec in stringers:
+    for spec_idx, spec in enumerate(stringers):
         frac, upper, lower, edge, nose = _normalize_stringer(spec)
-        if nose:
-            sides = ["nose"]
-        else:
-            sides = []
-            if upper:
-                sides.append("upper")
-            if lower:
-                sides.append("lower")
+        sides = ["nose"] if nose else (
+            (["upper"] if upper else []) + (["lower"] if lower else [])
+        )
         for side in sides:
-            for section_name, unit_section, chord in sections:
-                section_thickness, section_length = dims[section_name]
-                width = section_thickness if edge else section_length
-                depth = section_length if edge else section_thickness
-                scaled = unit_section.scaled(chord)
-                local_thickness = thickness_at(unit_section, frac if not nose else 0.0) * chord
-                if not nose and depth > local_thickness:
-                    issues.append(StringerIssue(
-                        "poke_through",
-                        f"Stringer at {frac * 100:.0f}% {side} pokes through the {section_name} skin "
-                        f"(depth {depth:.1f} mm > thickness {local_thickness:.1f} mm)",
-                    ))
+            key = (spec_idx, side)
+            if nose:
+                row = StringerToleranceRow(
+                    frac=0.0, side="nose",
+                    root_thickness_mm=None, root_remaining_mm=None,
+                    tip_thickness_mm=None, tip_remaining_mm=None,
+                )
+            else:
+                values = {}
+                for section_name, unit_section, chord in sections:
+                    section_thickness, section_length = _stringer_dims(spec, section_name)
+                    depth = section_length if edge else section_thickness
+                    local_thickness = thickness_at(unit_section, frac) * chord
+                    remaining = local_thickness - depth
+                    values[section_name] = (local_thickness, remaining)
+                    if remaining <= 0:
+                        issues.append(StringerIssue(
+                            "poke_through",
+                            f"Stringer at {frac * 100:.0f}% {side} pokes through the {section_name} skin "
+                            f"(depth {depth:.1f} mm > thickness {local_thickness:.1f} mm)",
+                        ))
+                row = StringerToleranceRow(
+                    frac=frac, side=side,
+                    root_thickness_mm=values["root"][0],
+                    root_remaining_mm=values["root"][1],
+                    tip_thickness_mm=values["tip"][0],
+                    tip_remaining_mm=values["tip"][1],
+                    status=(
+                        ClearanceStatus.ERROR
+                        if values["root"][1] <= 0 or values["tip"][1] <= 0
+                        else ClearanceStatus.OK
+                    ),
+                )
+            row_by_key[key] = row
+            rows.append(row)
 
     # Rectangle intersections per section.
     for section_name, unit_section, chord in sections:
-        section_thickness, section_length = dims[section_name]
         scaled = unit_section.scaled(chord)
-        rectangles = []  # (label, corners)
-        for spec in stringers:
+        rectangles = []  # (label, corners, row key)
+        for spec_idx, spec in enumerate(stringers):
             frac, upper, lower, edge, nose = _normalize_stringer(spec)
+            section_thickness, section_length = _stringer_dims(spec, section_name)
             width = section_thickness if edge else section_length
             depth = section_length if edge else section_thickness
             if nose:
                 rectangles.append((
                     "nose stringer",
                     _nose_rectangle_local(scaled, section_thickness, section_length),
+                    (spec_idx, "nose"),
                 ))
                 continue
             for side, enabled in (("upper", upper), ("lower", lower)):
@@ -470,19 +515,25 @@ def stringer_tolerance_issues(geometry: WingGeometry, stringers, spars,
                     rectangles.append((
                         f"stringer at {frac * 100:.0f}% {side}",
                         _stringer_rectangle_local(scaled, frac, side, width, depth),
+                        (spec_idx, side),
                     ))
 
-        for label, corners in rectangles:
+        for label, corners, key in rectangles:
+            row = row_by_key[key]
             for i, spar in enumerate(spars):
                 spar_frac = spar.root_frac if section_name == "root" else spar.tip_frac
                 sx = spar_frac * chord
                 sz = float(midline_at(scaled, sx))
-                if _point_polygon_distance((sx, sz), corners) < float(spar.diameter) / 2.0:
+                gap = _point_polygon_distance((sx, sz), corners) - float(spar.diameter) / 2.0
+                if row.min_spar_gap_mm is None or gap < row.min_spar_gap_mm:
+                    row.min_spar_gap_mm = gap
+                if gap < 0:
                     issues.append(StringerIssue(
                         "spar_intersection",
                         f"{label.capitalize()} intersects Spar {i + 1} at the {section_name}",
                         spar_index=i,
                     ))
+                    row.status = ClearanceStatus.ERROR
 
         for i in range(len(rectangles)):
             for j in range(i + 1, len(rectangles)):
@@ -492,5 +543,12 @@ def stringer_tolerance_issues(geometry: WingGeometry, stringers, spars,
                         f"{rectangles[i][0].capitalize()} intersects "
                         f"{rectangles[j][0]} at the {section_name}",
                     ))
+                    row_by_key[rectangles[i][2]].status = ClearanceStatus.ERROR
+                    row_by_key[rectangles[j][2]].status = ClearanceStatus.ERROR
 
-    return issues
+    return rows, issues
+
+
+def stringer_tolerance_issues(geometry: WingGeometry, stringers, spars) -> list[StringerIssue]:
+    """Error list only; see `stringer_tolerance_check` for table rows."""
+    return stringer_tolerance_check(geometry, stringers, spars)[1]
