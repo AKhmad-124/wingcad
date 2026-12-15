@@ -364,11 +364,23 @@ Further speed would need fewer, larger features, not faster calls.
 ## Stringers in SolidWorks (2026-12-15)
 
 `build_wing_part(..., stringers=[...])` now builds each stringer side as
-its own unmerged loft body through rectangle profiles at the root, a
-middle rib, and the tip (3 profiles are enough with the usual taper and
-twist; the outer face is offset 0.6 mm below the skin surface so loft
-interpolation can never poke through). The GUI passes its stringer
-specs (including nose) when Show stringers is on.
+one straight square bar, exactly like a square-section spar: two
+rectangular profiles perpendicular to the bar axis at the root and tip
+centers, lofted into a single prismatic body. Profiles are drawn with
+four `CreateLine` segments, not splines. The first version used spline
+profiles through rectangle points and came out as a curvy bulged shape;
+that was unacceptable and has been replaced. The outer face sits
+0.6 mm below the skin surface so the straight bar can never poke
+through between the ends.
+
+Ribs get matching notches: the rib outline detours into a rectangular
+notch wherever a stringer crosses it (notch sized from the bar section
+at both rib faces, expanded by the stringer clearance option, default
+1 mm, in the Stringers tab). Without the notches the stringer bodies
+simply intersected the rib slabs and could not be assembled. Verify by
+SolidWorks interference check: rib-stringer pairs must be zero.
+The GUI passes its stringer specs (including nose) when Show stringers
+is on, plus the stringer clearance value.
 
 Material speed tradeoff, measured: assigning a named material per body
 costs about 1.1 s per body on a 19-body document (21 s batch measured,
@@ -382,11 +394,16 @@ named materials on every wood body are ever required again, expect
 roughly +1 s per body on top of geometry time.
 
 Timed run with 8 stringer bodies (nose plus regulars, per-stringer
-sizes) on the default wing: **build 22.9 s**, 37.9 s including
-SLDPRT and STEP save, 19 bodies total, all feature errors 0, spar
-materials Alumina, zero spar-stringer interference pairs in SolidWorks.
-Geometry alone (before materials) finished stringers at 19.8 s in the
-previous unoptimized-materials run.
+sizes) on the default wing, square-bar version: **build 22.9 s**
+(38.9 s wall including save and post-build checks; the CSV `total_s`
+column in `docs/timing_results.csv` includes those checks, `build_s`
+is the build call only), 19 bodies total, all feature errors 0, spar
+materials Alumina, and zero interference pairs of every kind in
+SolidWorks (rib-spar, rib-stringer, spar-spar, stringer-stringer, and
+stringer-spar). An earlier spline-profile version took 42.9 s build
+because per-body named materials on all 19 bodies cost about 20 s;
+see the material tradeoff above. Timing rows are appended by
+`cad/timed_runs.py` to `docs/timing_results.csv` for later graphs.
 
 ## Remaining work
 

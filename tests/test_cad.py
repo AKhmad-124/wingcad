@@ -12,14 +12,17 @@ from cad.solidworks_api import (
     _stringer_profile_points,
     _loft_profiles,
     _make_circle_sketch,
+    _make_line_profile_sketch,
     _make_rib_sketch,
     _make_spline_sketch,
     _newest_feature_name,
+    _rib_outline_points,
     _sketch_spline_data_m,
     _slot_points_mm,
     _spar_axis_point,
     _spar_slot_radius,
     _spline_point_data_m,
+    _stringer_bars,
     is_available,
 )
 
@@ -193,6 +196,8 @@ class _FakeSketchManager:
         self.circle_calls = []
 
     def Insert3DSketch(self, update):
+        if not self.in_sketch:
+            self._line_feature_added = False
         self.in_sketch = not self.in_sketch
 
     def InsertSketch(self, update):
@@ -212,6 +217,12 @@ class _FakeSketchManager:
     def CreateCircle(self, *args):
         self.circle_calls.append(args)
         return self._add_sketch_feature()
+
+    def CreateLine(self, *args):
+        if not getattr(self, "_line_feature_added", False):
+            self._line_feature_added = True
+            return self._add_sketch_feature()
+        return object()
 
 
 class _FakeExtension:
@@ -391,3 +402,52 @@ def test_stringer_dims_interpolate_root_to_tip():
     assert _stringer_dims_at(spec, 0.0, 600.0) == pytest.approx((3.0, 8.0))
     assert _stringer_dims_at(spec, 600.0, 600.0) == pytest.approx((3.0, 4.0))
     assert _stringer_dims_at(spec, 300.0, 600.0)[1] == pytest.approx(6.0)
+
+
+def test_stringer_bar_corners_are_perpendicular_rectangle():
+    geometry = _flat_wing()
+    bars = _stringer_bars(geometry, [{
+        "frac": 0.50, "upper": True, "lower": False, "edge": False, "nose": False,
+        "thickness_root": 3.0, "length_root": 8.0,
+        "thickness_tip": 3.0, "length_tip": 4.0,
+    }])
+
+    assert len(bars) == 1
+    bar = bars[0]
+    axis = bar["tip_center"] - bar["root_center"]
+    axis_unit = axis / np.linalg.norm(axis)
+    for corners, width, depth in (
+        (bar["root_corners"], 8.0, 3.0),
+        (bar["tip_corners"], 4.0, 3.0),
+    ):
+        center = corners.mean(axis=0)
+        offsets = corners - center
+        assert np.allclose(np.linalg.norm(offsets, axis=1),
+                           np.hypot(width / 2.0, depth / 2.0))
+        assert np.allclose(offsets @ axis_unit, 0.0, atol=1e-9)
+
+
+def test_rib_outline_has_stringer_notch():
+    geometry = _flat_wing()
+    bars = _stringer_bars(geometry, [{
+        "frac": 0.50, "upper": True, "lower": False, "edge": False, "nose": False,
+        "thickness_root": 3.0, "length_root": 8.0,
+        "thickness_tip": 3.0, "length_tip": 4.0,
+    }])
+
+    outline = _rib_outline_points(geometry, 0.0, 3.0, bars, clearance_mm=1.0)
+
+    near_mid = outline[(outline[:, 0] > 140.0) & (outline[:, 0] < 160.0)]
+    # Upper surface at 50% on the flat 300 mm section is near z=+18; the
+    # notch detour dips well below it toward the spar centerline.
+    assert len(near_mid) > 0
+    assert near_mid[:, 2].min() < 14.0
+
+
+def test_make_line_profile_sketch_draws_four_lines():
+    model = _FakeModel()
+    corners = [(0.0, 0.0, 0.0), (0.008, 0.0, 0.0), (0.008, 0.0, 0.003), (0.0, 0.0, 0.003)]
+
+    name = _make_line_profile_sketch(model, corners)
+
+    assert name == "3D Sketch1"

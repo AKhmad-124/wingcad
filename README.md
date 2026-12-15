@@ -91,8 +91,9 @@ anything above this is easy to fit and assemble.
   lines in the planform, appear as rows in the tolerance table,
   and tolerance checks cover stringer poke-through and stringer/spar
   intersections. The SolidWorks build now also creates the stringers as
-  separate unmerged pine bodies (part-level Pine material, spars Alumina):
-  a default wing with 8 stringers builds in 22.9 s
+  separate unmerged square bars (like square spars) seated in notches cut
+  into the rib outlines (part-level Pine material, spars Alumina):
+  a default wing with 8 stringers builds in 22.9 s with zero interference
 - Done: 3D preview uses a fixed 5x thickness vertical scale and a reset button
   restores the original isometric view
 - Done (trial branch `solidworks_trial`): SolidWorks automation
@@ -161,7 +162,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-The suite currently has 223 tests: 199 core/viz/CAD helpers and 24 GUI.
+The suite currently has 226 tests: 202 core/viz/CAD helpers and 24 GUI.
 
 Coverage highlights:
 

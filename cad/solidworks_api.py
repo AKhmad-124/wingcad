@@ -187,6 +187,16 @@ def _closed_loop_array(points_mm, max_points: int | None) -> np.ndarray:
     if np.allclose(arr[0], arr[-1]):
         arr = arr[:-1]
 
+    # Drop near-duplicate consecutive points: SolidWorks spline creation
+    # can fail on segments shorter than about 0.05 mm (notch detour points
+    # landing almost on sampled surface points).
+    kept = [arr[0]]
+    for point in arr[1:]:
+        if np.linalg.norm(point - kept[-1]) >= 0.05:
+            kept.append(point)
+    if len(kept) >= 4:
+        arr = np.array(kept)
+
     if max_points and len(arr) > max_points:
         idx = np.unique(np.linspace(0, len(arr) - 1, max_points).round().astype(int))
         arr = arr[idx]
@@ -572,6 +582,332 @@ def _nose_profile_points(geometry, y, thickness_mm, length_mm):
     return _transform_section_points(geometry, station, y, corners)
 
 
+def _make_line_profile_sketch(model, corners_3d, tracker: _NameTracker | None = None) -> str:
+    """Create a 3D sketch holding a closed 4-line rectangle profile.
+
+    Rectangle profiles must stay sharp rectangles. Drawing them as a
+    spline through the corners rounds and bulges the sides, which is
+    what made the first stringer build look curvy and weird.
+    """
+    corners = [tuple(float(v) for v in corner) for corner in corners_3d]
+    if len(corners) != 4:
+        raise ValueError("A rectangle profile needs exactly 4 corners.")
+    predicted = tracker.next_3d_sketch() if tracker is not None else None
+    before = None if tracker is not None else _feature_map(model)
+    sketch_mgr = _wrap(model.SketchManager, "ISketchManager")
+    model.ClearSelection2(True)
+    sketch_mgr.Insert3DSketch(False)
+    try:
+        for i in range(4):
+            a = corners[i]
+            b = corners[(i + 1) % 4]
+            segment = sketch_mgr.CreateLine(a[0], a[1], a[2], b[0], b[1], b[2])
+            if segment is None:
+                raise SolidWorksError("CreateLine returned None for a rectangle profile.")
+    finally:
+        sketch_mgr.Insert3DSketch(False)
+    if tracker is not None:
+        if _verify_name_selectable(model, predicted):
+            return predicted
+        name = _latest_feature_of_type(model, "3DProfileFeature")
+        if name is not None:
+            return name
+        raise SolidWorksError("New rectangle profile sketch did not appear in the feature tree.")
+    name = _await_new_sketch(model, before)
+    if name is None:
+        raise SolidWorksError("New rectangle profile sketch did not appear in the feature tree.")
+    return name
+
+
+def _surface_frame_at(geometry, y, frac, side):
+    """(station, surface point, tangent, inward normal) in local section coords."""
+    station = geometry.station_at(y)
+    section = station.airfoil
+    (ux, uy), (lx, ly) = surface_split(section)
+    xs, zs = (ux, uy) if side == "upper" else (lx, ly)
+    chord = float(xs.max())
+    x = min(max(float(frac), 0.0), 1.0) * chord
+    eps = 0.01 * chord
+    x1, x2 = max(0.0, x - eps), min(chord, x + eps)
+    p1 = np.array([x1, float(np.interp(x1, xs, zs))])
+    p2 = np.array([x2, float(np.interp(x2, xs, zs))])
+    point = np.array([x, float(np.interp(x, xs, zs))])
+    tangent = p2 - p1
+    norm = float(np.linalg.norm(tangent))
+    tangent = tangent / norm if norm > 0 else np.array([1.0, 0.0])
+    inward = np.array([tangent[1], -tangent[0]]) if side == "upper" else np.array([-tangent[1], tangent[0]])
+    return station, point, tangent, inward
+
+
+def _direction_3d_from_local(geometry, station, y, local_dx, local_dz):
+    """3D direction of a local section vector at station y (no translation)."""
+    x0, z0 = geometry._transform_local(0.0, 0.0, station.chord, station.twist_deg, y)
+    x1, z1 = geometry._transform_local(
+        float(local_dx), float(local_dz), station.chord, station.twist_deg, y
+    )
+    direction = np.array([float(x1 - x0), 0.0, float(z1 - z0)], dtype=float)
+    norm = float(np.linalg.norm(direction))
+    return direction / norm if norm > 0 else direction
+
+
+def _bar_corners(center, axis_unit, width_hint_3d, width_mm, depth_mm):
+    """Rectangle corners around center, sides perpendicular to the axis."""
+    width_dir = np.asarray(width_hint_3d, dtype=float)
+    width_dir = width_dir - axis_unit * float(np.dot(width_dir, axis_unit))
+    norm = float(np.linalg.norm(width_dir))
+    if norm == 0:
+        raise ValueError("Width direction is parallel to the bar axis.")
+    width_dir = width_dir / norm
+    depth_dir = np.cross(axis_unit, width_dir)
+    corners = []
+    for width_sign, depth_sign in ((1, 1), (1, -1), (-1, -1), (-1, 1)):
+        corners.append(
+            np.asarray(center, dtype=float)
+            + width_sign * (float(width_mm) / 2.0) * width_dir
+            + depth_sign * (float(depth_mm) / 2.0) * depth_dir
+        )
+    return np.array(corners)
+
+
+def _stringer_bars(geometry, stringers):
+    """Straight square-bar data for every stringer side.
+
+    A stringer is treated exactly like a square-section spar: one
+    straight axis from its root center to its tip center, with
+    rectangular profiles perpendicular to that axis at both ends.
+    Centers sit STRINGER_SKIN_OFFSET_MM below the skin surface so the
+    straight bar can never poke through between the ends.
+    """
+    semi = geometry.p.semi_span()
+    bars = []
+    for spec in stringers or []:
+        if isinstance(spec, dict):
+            frac = float(spec.get("frac", 0.0))
+            upper = bool(spec.get("upper", True))
+            lower = bool(spec.get("lower", False))
+            edge = bool(spec.get("edge", False))
+            nose = bool(spec.get("nose", False))
+        else:
+            frac, upper, lower, edge = spec[:4]
+            nose = False
+
+        root_thickness, root_length = _stringer_dims_at(spec, 0.0, semi)
+        tip_thickness, tip_length = _stringer_dims_at(spec, semi, semi)
+        sides = ["nose"] if nose else (
+            (["upper"] if upper else []) + (["lower"] if lower else [])
+        )
+        for side in sides:
+            if nose:
+                width_root, depth_root = root_thickness, root_length
+                width_tip, depth_tip = tip_thickness, tip_length
+                centers = []
+                hints = []
+                for y in (0.0, semi):
+                    station = geometry.station_at(y)
+                    section = station.airfoil
+                    (ux, _uy), (lx, _ly) = surface_split(section)
+                    x_le = float(min(ux.min(), lx.min()))
+                    depth_here = root_length if y == 0.0 else tip_length
+                    z_mid = float(midline_at(section, x_le + STRINGER_SKIN_OFFSET_MM + depth_here / 2.0))
+                    local_center = (x_le + STRINGER_SKIN_OFFSET_MM + depth_here / 2.0, z_mid)
+                    x3, z3 = geometry._transform_local(
+                        local_center[0], local_center[1], station.chord, station.twist_deg, y
+                    )
+                    centers.append(np.array([float(x3), float(y), float(z3)]))
+                    hints.append(_direction_3d_from_local(geometry, station, y, 0.0, 1.0))
+            else:
+                width_root = root_thickness if edge else root_length
+                depth_root = root_length if edge else root_thickness
+                width_tip = tip_thickness if edge else tip_length
+                depth_tip = tip_length if edge else tip_thickness
+                centers = []
+                hints = []
+                for y, depth in ((0.0, depth_root), (semi, depth_tip)):
+                    station, point, tangent, inward = _surface_frame_at(geometry, y, frac, side)
+                    local_center = point + inward * (depth / 2.0 + STRINGER_SKIN_OFFSET_MM)
+                    x3, z3 = geometry._transform_local(
+                        float(local_center[0]), float(local_center[1]),
+                        station.chord, station.twist_deg, y,
+                    )
+                    centers.append(np.array([float(x3), float(y), float(z3)]))
+                    hints.append(_direction_3d_from_local(
+                        geometry, station, y, float(tangent[0]), float(tangent[1])
+                    ))
+
+            axis = centers[1] - centers[0]
+            axis_norm = float(np.linalg.norm(axis))
+            if axis_norm == 0:
+                raise ValueError("Stringer axis has zero length.")
+            axis_unit = axis / axis_norm
+            bars.append({
+                "side": side,
+                "frac": frac,
+                "nose": nose,
+                "root_center": centers[0],
+                "tip_center": centers[1],
+                "root_corners": _bar_corners(centers[0], axis_unit, hints[0], width_root, depth_root),
+                "tip_corners": _bar_corners(centers[1], axis_unit, hints[0], width_tip, depth_tip),
+            })
+    return bars
+
+
+def _bar_section_polygon(bar, y):
+    """Bar cross-section corners (3D) where the bar pierces plane y=const."""
+    points = []
+    for root_corner, tip_corner in zip(bar["root_corners"], bar["tip_corners"]):
+        span = float(tip_corner[1] - root_corner[1])
+        s = 0.0 if span == 0 else (float(y) - float(root_corner[1])) / span
+        points.append(root_corner + s * (tip_corner - root_corner))
+    return points
+
+
+def _local_from_3d(geometry, y, point_3d):
+    """Inverse of the station transform: 3D point to local section (x, z)."""
+    p = geometry.p
+    semi = p.semi_span()
+    station = geometry.station_at(y)
+    chord = station.chord
+    pivot = 0.25 * chord
+    sweep_offset = y * math.tan(math.radians(p.sweep_deg))
+    dihedral_offset = y * math.tan(math.radians(p.dihedral_deg))
+    th = math.radians(station.twist_deg)
+    xr = float(point_3d[0]) - sweep_offset - pivot
+    zr = float(point_3d[2]) - dihedral_offset
+    xt = xr * math.cos(th) + zr * math.sin(th)
+    zt = -xr * math.sin(th) + zr * math.cos(th)
+    return (xt + pivot, zt)
+
+
+def _rib_outline_points(geometry, y0, y1, bars, clearance_mm):
+    """Rib outline (3D points) with notches cut for every crossing stringer.
+
+    The outline walks the upper surface from trailing edge to leading
+    edge, detours into each upper stringer notch, crosses the nose notch
+    at the leading edge, then walks the lower surface back to the
+    trailing edge. Notch width and depth include the stringer clearance
+    so the stringer slides into the notch during assembly.
+    """
+    station = geometry.station_at(y0)
+    section = station.airfoil
+    chord = station.chord
+    (ux, uy), (lx, ly) = surface_split(section)
+
+    def surface_point(side, frac):
+        xs, zs = (ux, uy) if side == "upper" else (lx, ly)
+        x = min(max(float(frac), 0.0), 1.0) * chord
+        return np.array([x, float(np.interp(x, xs, zs))])
+
+    def frame(side, frac):
+        _st, point, tangent, inward = _surface_frame_at(geometry, y0, frac, side)
+        return point, tangent, inward
+
+    # Notch rectangles in each side's surface frame: t along the surface
+    # tangent from the stringer center point, n into the wing.
+    notches = {"upper": [], "lower": []}
+    nose_notch = None
+    for bar in bars:
+        local_points = []
+        for face_y in (y0, y1):
+            for corner in _bar_section_polygon(bar, face_y):
+                local_points.append(_local_from_3d(geometry, y0, corner))
+        if bar["nose"]:
+            xs_local = [p[0] for p in local_points]
+            zs_local = [p[1] for p in local_points]
+            nose_notch = (
+                min(xs_local) - float(clearance_mm) / 2.0,
+                max(xs_local) + float(clearance_mm) / 2.0,
+                (min(zs_local) + max(zs_local)) / 2.0,
+                (max(zs_local) - min(zs_local) + float(clearance_mm)) / 2.0,
+            )
+            continue
+        side = bar["side"]
+        psurf, tangent, inward = frame(side, bar["frac"])
+        ts = [float(np.dot(np.array(p) - psurf, tangent)) for p in local_points]
+        ns = [float(np.dot(np.array(p) - psurf, inward)) for p in local_points]
+        notches[side].append((
+            psurf, tangent, inward,
+            min(ts) - float(clearance_mm) / 2.0,
+            max(ts) + float(clearance_mm) / 2.0,
+            max(ns) + float(clearance_mm) / 2.0,
+        ))
+
+    eps = 0.4
+
+    def detour(notch, descending):
+        psurf, tangent, inward, tmin, tmax, nmax = notch
+        def pt(t, n):
+            return psurf + t * tangent + n * inward
+        if descending:
+            return [
+                pt(tmax, 0.0), pt(tmax, eps), pt(tmax, nmax),
+                pt(tmin, nmax), pt(tmin, eps), pt(tmin, 0.0),
+            ]
+        return [
+            pt(tmin, 0.0), pt(tmin, eps), pt(tmin, nmax),
+            pt(tmax, nmax), pt(tmax, eps), pt(tmax, 0.0),
+        ]
+
+    sampled = np.linspace(0.0, 1.0, 33)
+    outline_local = []
+
+    def walk_surface(points, side_notches, descending):
+        """Sampled surface points in walk order, with notch detours inserted
+        and sampled points inside a notch range skipped (keeping them made
+        the outline self-cross and the spline creation fail)."""
+        result = []
+        inserted = set()
+        for point in points:
+            for idx, notch in enumerate(side_notches):
+                if idx in inserted:
+                    continue
+                psurf, tangent, _inward, tmin, tmax, _nmax = notch
+                t_here = float(np.dot(point - psurf, tangent))
+                crossed = t_here < tmax if descending else t_here > tmin
+                if crossed:
+                    result.extend(detour(notch, descending=descending))
+                    inserted.add(idx)
+            inside = False
+            for notch in side_notches:
+                psurf, tangent, _inward, tmin, tmax, _nmax = notch
+                t_here = float(np.dot(point - psurf, tangent))
+                if tmin < t_here < tmax:
+                    inside = True
+                    break
+            if not inside:
+                result.append(point)
+        for idx, notch in enumerate(side_notches):
+            if idx not in inserted:
+                result.extend(detour(notch, descending=descending))
+        return result
+
+    # Upper surface, trailing edge back to leading edge.
+    # Descending walk meets larger surface x first.
+    upper_notches = sorted(notches["upper"], key=lambda nt: nt[0][0], reverse=True)
+    outline_local.extend(walk_surface(
+        [surface_point("upper", f) for f in sampled[::-1]], upper_notches, True
+    ))
+
+    # Nose notch across the leading edge.
+    if nose_notch is not None:
+        _x_min, x_end, z_mid, half_width = nose_notch
+        outline_local.append(np.array([x_end, z_mid + half_width]))
+        outline_local.append(np.array([x_end, z_mid - half_width]))
+
+    # Lower surface, leading edge to trailing edge.
+    lower_notches = sorted(notches["lower"], key=lambda nt: nt[0][0])
+    outline_local.extend(walk_surface(
+        [surface_point("lower", f) for f in sampled], lower_notches, False
+    ))
+
+    points = []
+    for x_local, z_local in outline_local:
+        x3, z3 = geometry._transform_local(
+            float(x_local), float(z_local), chord, station.twist_deg, y0
+        )
+        points.append([float(x3), float(y0), float(z3)])
+    return np.array(points)
+
+
 def _datum_plane_at(model, offset_mm: float, tracker: _NameTracker | None = None) -> str:
     """Name of a datum plane parallel to the Right Plane at this span offset.
 
@@ -895,7 +1231,8 @@ class SolidWorksSession:
 
 def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
                     structure: StructureLayout, status_cb=None,
-                    spar_hole_clearance_mm: float = 1.0, stringers=None):
+                    spar_hole_clearance_mm: float = 1.0, stringers=None,
+                    stringer_clearance_mm: float = 1.0):
     """Build the wing with redraws suppressed, then restore the UI.
 
     Profiling showed feature-tree snapshots and repeated forced rebuilds
@@ -915,6 +1252,7 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
             status_cb=status_cb,
             spar_hole_clearance_mm=spar_hole_clearance_mm,
             stringers=stringers,
+            stringer_clearance_mm=stringer_clearance_mm,
         )
     finally:
         try:
@@ -925,7 +1263,8 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
 
 def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
                     structure: StructureLayout, status_cb=None,
-                    spar_hole_clearance_mm: float = 1.0, stringers=None):
+                    spar_hole_clearance_mm: float = 1.0, stringers=None,
+                    stringer_clearance_mm: float = 1.0):
     """Build the wing in SolidWorks: skin loft, rib base extrudes, spar lofts.
 
     Nothing is merged: the skin, every rib, and every spar stay their own
@@ -984,6 +1323,10 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
         tip_center = geometry.spar_center_3d(structure.spar_fraction_at(spar, semi), semi)
         spar_axes.append((root_center, tip_center))
 
+    if not (math.isfinite(stringer_clearance_mm) and stringer_clearance_mm >= 0):
+        raise ValueError("Stringer clearance must be a finite number >= 0.")
+    stringer_bars = _stringer_bars(geometry, stringers) if stringers else []
+
     report("Building ribs (base extrudes with spar slots)...")
     thickness = float(structure.p.rib_thickness)
     rib_ys = [float(y) for y in structure.rib_positions()]
@@ -1006,10 +1349,19 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
             ))
 
         plane_name = _datum_plane_at(model, y0, tracker=tracker)
-        sketch_name = _make_rib_sketch(
-            model, plane_name, geometry.station_at(y0).points_3d, slots,
-            tracker=tracker,
-        )
+        if stringer_bars:
+            outline_points = _rib_outline_points(
+                geometry, y0, y1, stringer_bars, stringer_clearance_mm
+            )
+            sketch_name = _make_rib_sketch(
+                model, plane_name, outline_points, slots,
+                max_points=None, tracker=tracker,
+            )
+        else:
+            sketch_name = _make_rib_sketch(
+                model, plane_name, geometry.station_at(y0).points_3d, slots,
+                tracker=tracker,
+            )
         rib_feature = _extrude_sketch(model, sketch_name, y1 - y0)
         body_name = _feature_name(rib_feature)
         if body_name is not None:
@@ -1035,48 +1387,20 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
             material_assignments.append((body_name, SPAR_MATERIAL))
         report(f"  spar {i + 1}/{len(structure.p.spars)} done")
 
-    if stringers:
-        report("Building stringers...")
-        # Three profiles per stringer (root, middle rib, tip) keep the loft
-        # on the curved skin path without a sketch per rib. Combined with
-        # the small skin offset in the profiles, interpolation between
-        # stations stays inside the skin.
-        profile_ys = sorted({
-            rib_ys[0], rib_ys[len(rib_ys) // 2], rib_ys[-1],
-        }) if rib_ys else [0.0, semi]
-        stringer_count = 0
-        for spec in stringers:
-            if isinstance(spec, dict):
-                frac = float(spec.get("frac", 0.0))
-                upper = bool(spec.get("upper", True))
-                lower = bool(spec.get("lower", False))
-                edge = bool(spec.get("edge", False))
-                nose = bool(spec.get("nose", False))
-            else:
-                frac, upper, lower, edge = spec[:4]
-                nose = False
-            sides = ["nose"] if nose else (
-                (["upper"] if upper else []) + (["lower"] if lower else [])
-            )
-            for side in sides:
-                profile_names = []
-                for y in profile_ys:
-                    thickness, length = _stringer_dims_at(spec, y, semi)
-                    if nose:
-                        points = _nose_profile_points(geometry, y, thickness, length)
-                    else:
-                        width = thickness if edge else length
-                        depth = length if edge else thickness
-                        points = _stringer_profile_points(
-                            geometry, y, frac, side, width, depth
-                        )
-                    profile_names.append(_make_spline_sketch(model, points, tracker=tracker))
-                stringer_feature = _loft_profiles(model, *profile_names, merge=False)
-                body_name = _feature_name(stringer_feature)
-                if body_name is not None:
-                    material_assignments.append((body_name, RIB_MATERIAL))
-                stringer_count += 1
-                report(f"  stringer {stringer_count} done ({side})")
+    if stringer_bars:
+        report("Building stringers (square bars)...")
+        # Same trick as the spars: two rectangular profiles perpendicular
+        # to the bar axis lofted into one straight square bar. Line
+        # segments keep the section a true rectangle; the earlier spline
+        # profiles bulged into a curvy shape.
+        for stringer_count, bar in enumerate(stringer_bars, start=1):
+            first = _make_line_profile_sketch(model, bar["root_corners"], tracker=tracker)
+            second = _make_line_profile_sketch(model, bar["tip_corners"], tracker=tracker)
+            stringer_feature = _loft_profiles(model, first, second, merge=False)
+            body_name = _feature_name(stringer_feature)
+            if body_name is not None:
+                material_assignments.append((body_name, RIB_MATERIAL))
+            report(f"  stringer {stringer_count} done ({bar['side']})")
 
     # Materials, speed edition: assigning a named material per body costs
     # about a second per body on a large document (measured 21 s for 19

@@ -61,6 +61,7 @@ class AutoWingApp(tk.Tk):
         self._threshold = 5.0
         self._hole_clearance = 1.0
         self._show_stringers = True
+        self._stringer_clearance = 1.0
         self._stringers = []
 
         self._build_layout()
@@ -357,11 +358,18 @@ class AutoWingApp(tk.Tk):
             wraplength=850,
         ).pack(anchor="w", pady=(0, 6))
 
+        show_controls = ttk.Frame(pad)
+        show_controls.pack(fill="x", pady=(2, 6))
         self.show_stringers = tk.BooleanVar(value=True)
         ttk.Checkbutton(
-            pad, text="Show stringers", variable=self.show_stringers,
+            show_controls, text="Show stringers", variable=self.show_stringers,
             command=self._refresh_preview,
-        ).pack(anchor="w", pady=(2, 6))
+        ).pack(side="left")
+        self.stringer_clearance = LabeledEntry(
+            show_controls, "Stringer clearance (mm)", 1.0, width=8, label_width=24
+        )
+        self.stringer_clearance.pack(side="left", padx=(16, 0))
+        self.stringer_clearance.entry.bind("<Return>", lambda _e: self._refresh_preview())
 
         nose_frame = ttk.Frame(pad, relief="groove", borderwidth=1, padding=6)
         nose_frame.pack(fill="x", pady=(0, 8))
@@ -459,6 +467,9 @@ class AutoWingApp(tk.Tk):
                 raise ValueError(f"{label_prefix} {label} must be a finite number above zero.")
 
     def _read_stringer_settings(self):
+        clearance = self.stringer_clearance.get()
+        if not math.isfinite(clearance) or clearance < 0:
+            raise ValueError("Stringer clearance must be a finite number >= 0.")
         stringers = []
         if self.nose_stringer.get():
             nose_dims = (
@@ -486,7 +497,7 @@ class AutoWingApp(tk.Tk):
                 spec["thickness_tip"], spec["length_tip"],
             ))
             stringers.append(spec)
-        return self.show_stringers.get(), stringers
+        return self.show_stringers.get(), clearance, stringers
 
     def _stringer_drawings(self):
         if not self._show_stringers:
@@ -633,7 +644,11 @@ class AutoWingApp(tk.Tk):
             self._warn_enabled, self._threshold, self._hole_clearance = (
                 self._read_tolerance_settings()
             )
-            self._show_stringers, self._stringers = self._read_stringer_settings()
+            (
+                self._show_stringers,
+                self._stringer_clearance,
+                self._stringers,
+            ) = self._read_stringer_settings()
             self._geometry = WingGeometry(wing_params)
             self._structure = StructureLayout(struct_params, self._geometry.p.semi_span())
         except Exception as exc:
@@ -869,6 +884,7 @@ class AutoWingApp(tk.Tk):
             ("Rib thickness", f"{structure.p.rib_thickness:.1f} mm"),
             ("Spars", f"{len(structure.p.spars)}"),
             ("Stringers", f"{len(self._stringers)} (per-stringer sizes), "
+                          f"clearance {self._stringer_clearance:.1f} mm, "
                           f"{'shown' if self._show_stringers else 'hidden'}"),
             ("Spar hole clearance", f"{self._hole_clearance:.1f} mm added to spar diameter"),
             ("Minimum spar gap", spar_gap_text),
@@ -940,6 +956,7 @@ class AutoWingApp(tk.Tk):
                     status_cb=queue_status,
                     spar_hole_clearance_mm=self._hole_clearance,
                     stringers=self._stringer_drawings(),
+                    stringer_clearance_mm=self._stringer_clearance,
                 )
                 queue_status("Wing sent to SolidWorks.")
             except Exception as exc:

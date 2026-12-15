@@ -42,6 +42,7 @@ def _reset_to_defaults(app):
     app.nose_tip_thickness.var.set("3")
     app.nose_tip_length.var.set("4")
     app.show_stringers.set(True)
+    app.stringer_clearance.var.set("1")
     app.nose_stringer.set(True)
     app._reset_stringers_to_defaults()
 
@@ -97,9 +98,10 @@ def test_default_example_has_no_tolerance_warnings(window):
 
 
 def test_stringer_defaults(window):
-    show, stringers = window._read_stringer_settings()
+    show, clearance, stringers = window._read_stringer_settings()
 
     assert show is True
+    assert clearance == pytest.approx(1.0)
     assert window.nose_root_thickness.get() == pytest.approx(3.0)
     assert window.nose_root_length.get() == pytest.approx(8.0)
     assert window.nose_tip_thickness.get() == pytest.approx(3.0)
