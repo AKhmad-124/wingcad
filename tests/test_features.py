@@ -18,7 +18,12 @@ from core.calculations import (
 from core.geometry import WingGeometry, WingParams
 from core.naca import blend_airfoils, generate, midline_at, surface_split
 from core.structure import Spar, StructureLayout, StructureParams
-from viz.plots import Z_THICKNESS_SCALE, plot_spar_section, plot_wing_3d
+from viz.plots import (
+    Z_THICKNESS_SCALE,
+    plot_spar_section,
+    plot_wing_3d,
+    stringer_rectangle_3d,
+)
 
 
 # ---------- mid-thickness and spar centering ----------
@@ -376,3 +381,52 @@ def test_spar_section_plot_draws_airfoil_and_each_spar():
 
     assert ax.get_title() == "Root section"
     assert len(ax.lines) == 1 + 2 * len(layout.p.spars)
+
+
+# ---------- stringer rectangles (GUI preview geometry) ----------
+
+
+def _rectangle_area_xz(points):
+    x = points[:, 0]
+    z = points[:, 2]
+    return abs(float(np.sum(x[:-1] * z[1:] - x[1:] * z[:-1])) / 2.0)
+
+
+def test_stringer_rectangle_flat_orientation_on_upper_surface():
+    geometry = _flat_geometry()
+    rect = stringer_rectangle_3d(geometry, 0.0, 0.50, "upper", width_mm=8.0, depth_mm=3.0)
+
+    assert rect.shape == (5, 3)
+    assert np.allclose(rect[0], rect[-1])
+    assert _rectangle_area_xz(rect) == pytest.approx(24.0, abs=0.5)
+    xs = rect[:, 0]
+    zs = rect[:, 2]
+    assert (xs.max() - xs.min()) > (zs.max() - zs.min())
+
+
+def test_stringer_rectangle_nose_orientation_swaps_width_and_depth():
+    geometry = _flat_geometry()
+    rect = stringer_rectangle_3d(geometry, 0.0, 0.50, "upper", width_mm=3.0, depth_mm=8.0)
+
+    assert _rectangle_area_xz(rect) == pytest.approx(24.0, abs=0.5)
+    xs = rect[:, 0]
+    zs = rect[:, 2]
+    assert (zs.max() - zs.min()) > (xs.max() - xs.min())
+
+
+def test_stringer_rectangle_lower_side_extends_upward():
+    geometry = _flat_geometry()
+    rect = stringer_rectangle_3d(geometry, 0.0, 0.50, "lower", width_mm=8.0, depth_mm=3.0)
+
+    # Lower surface point sits below the chord line for the symmetric
+    # section test helper at mid chord the surface is at negative z, and
+    # the rectangle extends upward into the wing from there.
+    assert rect[:, 2].max() > rect[:, 2].min()
+
+
+def test_stringer_rectangle_rejects_bad_inputs():
+    geometry = _flat_geometry()
+    with pytest.raises(ValueError):
+        stringer_rectangle_3d(geometry, 0.0, 0.5, "middle", 8.0, 3.0)
+    with pytest.raises(ValueError):
+        stringer_rectangle_3d(geometry, 0.0, 0.5, "upper", 0.0, 3.0)

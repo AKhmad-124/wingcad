@@ -40,7 +40,7 @@ from viz.plots import (
     plot_wing_3d,
 )
 from cad import solidworks_api
-from gui.widgets import LabeledEntry, SparRow
+from gui.widgets import LabeledEntry, SparRow, StringerRow
 
 
 class AutoWingApp(tk.Tk):
@@ -54,14 +54,20 @@ class AutoWingApp(tk.Tk):
         self.minsize(1100, 650)
 
         self.spar_rows: list[SparRow] = []
+        self.stringer_rows: list[StringerRow] = []
         self._syncing_taper = False
         self._warn_enabled = True
         self._threshold = 5.0
         self._hole_clearance = 1.0
+        self._stringer_thickness = 3.0
+        self._stringer_length = 8.0
+        self._show_stringers = True
+        self._stringers = []
 
         self._build_layout()
         self._add_spar_row(root_pct=25, tip_pct=30)   # front spar, sweeps back
         self._add_spar_row(root_pct=60, tip_pct=60)   # rear spar, uniform
+        self._reset_stringers_to_defaults()
         self._refresh_preview()
 
     # ---------- layout ----------
@@ -89,14 +95,17 @@ class AutoWingApp(tk.Tk):
         preview_tab = ttk.Frame(right)
         tolerance_tab = ttk.Frame(right)
         summary_tab = ttk.Frame(right)
+        stringer_tab = ttk.Frame(right)
         right.add(preview_tab, text="Preview")
         right.add(tolerance_tab, text="Tolerances")
         right.add(summary_tab, text="Summary")
+        right.add(stringer_tab, text="Stringers")
 
         self._build_form(form)
         self._build_preview(preview_tab)
         self._build_tolerances(tolerance_tab)
         self._build_summary(summary_tab)
+        self._build_stringers(stringer_tab)
 
     def _build_form(self, parent):
         ttk.Label(parent, text="Airfoil", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
@@ -319,6 +328,112 @@ class AutoWingApp(tk.Tk):
         self.summary_tree.column("value", width=460, anchor="w")
         self.summary_tree.pack(fill="both", expand=True)
 
+    def _build_stringers(self, parent):
+        pad = ttk.Frame(parent, padding=16)
+        pad.pack(fill="both", expand=True)
+
+        ttk.Label(pad, text="Stringers", font=("", 12, "bold")).pack(anchor="w")
+        ttk.Label(
+            pad,
+            text=("Longitudinal wood strips that hold the skin between the ribs.\n"
+                  "Flat (default): the long side lies on the skin for a bigger glue "
+                  "area, thickness into the wing.\n"
+                  "Nose: the 3 mm side lies on the skin and the long side points "
+                  "into the wing, because the nose is sharp."),
+            foreground="#555",
+            justify="left",
+            wraplength=850,
+        ).pack(anchor="w", pady=(2, 8))
+
+        controls = ttk.Frame(pad)
+        controls.pack(fill="x", pady=(0, 6))
+        self.stringer_thickness = LabeledEntry(
+            controls, "Thickness (mm)", 3.0, width=8, label_width=18
+        )
+        self.stringer_thickness.pack(side="left")
+        self.stringer_thickness.entry.bind("<Return>", lambda _e: self._refresh_preview())
+        self.stringer_length = LabeledEntry(
+            controls, "Other side length (mm)", 8.0, width=8, label_width=24
+        )
+        self.stringer_length.pack(side="left", padx=(16, 0))
+        self.stringer_length.entry.bind("<Return>", lambda _e: self._refresh_preview())
+
+        self.show_stringers = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            pad, text="Show stringers", variable=self.show_stringers,
+            command=self._refresh_preview,
+        ).pack(anchor="w", pady=(2, 8))
+
+        ttk.Separator(pad).pack(fill="x", pady=4)
+        ttk.Label(pad, text="Stringer positions", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
+        self.stringer_container = ttk.Frame(pad)
+        self.stringer_container.pack(fill="x", pady=2)
+        ttk.Button(
+            pad, text="+ Add stringer", command=lambda: self._add_stringer_row()
+        ).pack(anchor="w", pady=(4, 0))
+
+        ttk.Label(
+            pad,
+            text=("Default nose stringer uses the 3 mm side on the skin. "
+                  "The 80% stringer side is still to be decided."),
+            foreground="#1a7f37",
+            font=("", 9, "italic"),
+        ).pack(anchor="w", pady=(10, 0))
+
+    # ---------- stringer rows ----------
+
+    def _add_stringer_row(self, position_pct=50, upper=True, lower=False, edge_to_skin=False):
+        row = StringerRow(
+            self.stringer_container, on_remove=self._remove_stringer_row,
+            position_pct=position_pct, upper=upper, lower=lower,
+            edge_to_skin=edge_to_skin,
+        )
+        row.pack(fill="x", pady=2)
+        self.stringer_rows.append(row)
+
+    def _remove_stringer_row(self, row: StringerRow):
+        if len(self.stringer_rows) <= 1:
+            messagebox.showinfo("AutoWing", "At least one stringer is required.")
+            return
+        self.stringer_rows.remove(row)
+        row.destroy()
+        self._refresh_preview()
+
+    def _reset_stringers_to_defaults(self):
+        for row in list(self.stringer_rows):
+            row.destroy()
+        self.stringer_rows.clear()
+        self._add_stringer_row(position_pct=5, upper=True, lower=True, edge_to_skin=True)
+        self._add_stringer_row(position_pct=20, upper=True, lower=False)
+        self._add_stringer_row(position_pct=25, upper=False, lower=True)
+        self._add_stringer_row(position_pct=50, upper=True, lower=True)
+        self._add_stringer_row(position_pct=80, upper=False, lower=True)
+
+    def _read_stringer_settings(self):
+        thickness = self.stringer_thickness.get()
+        length = self.stringer_length.get()
+        if not math.isfinite(thickness) or thickness <= 0:
+            raise ValueError("Stringer thickness must be a finite number above zero.")
+        if not math.isfinite(length) or length <= 0:
+            raise ValueError("Stringer length must be a finite number above zero.")
+        stringers = []
+        for row in self.stringer_rows:
+            frac, upper, lower, edge = row.to_stringer()
+            if not math.isfinite(frac) or not 0.0 <= frac <= 1.0:
+                raise ValueError("Stringer position must be between 0 and 100 % chord.")
+            if not (upper or lower):
+                raise ValueError("Each stringer needs Upper, Lower, or both selected.")
+            stringers.append((frac, upper, lower, edge))
+        return thickness, length, self.show_stringers.get(), stringers
+
+    def _stringer_drawings(self):
+        if not self._show_stringers:
+            return None
+        return [
+            (frac, upper, lower, edge, self._stringer_thickness, self._stringer_length)
+            for frac, upper, lower, edge in self._stringers
+        ]
+
     # ---------- spar rows ----------
 
     def _add_spar_row(self, root_pct=25, tip_pct=25, diameter=6.0):
@@ -442,6 +557,12 @@ class AutoWingApp(tk.Tk):
             self._warn_enabled, self._threshold, self._hole_clearance = (
                 self._read_tolerance_settings()
             )
+            (
+                self._stringer_thickness,
+                self._stringer_length,
+                self._show_stringers,
+                self._stringers,
+            ) = self._read_stringer_settings()
             self._geometry = WingGeometry(wing_params)
             self._structure = StructureLayout(struct_params, self._geometry.p.semi_span())
         except Exception as exc:
@@ -450,7 +571,10 @@ class AutoWingApp(tk.Tk):
 
         plot_root_tip_comparison(self.ax_compare, self._geometry.root_airfoil,
                                   self._geometry.tip_airfoil)
-        plot_planform(self.ax_planform, self._geometry, self._structure)
+        plot_planform(
+            self.ax_planform, self._geometry, self._structure,
+            stringers=self._stringer_drawings(),
+        )
         plot_wing_3d(self.ax_3d, self._geometry, self._structure,
                      show_spars=self.show_spars_3d.get())
         self.fig.tight_layout(rect=(0.0, 0.0, 0.96, 1.0))
@@ -542,10 +666,12 @@ class AutoWingApp(tk.Tk):
         plot_spar_section(
             self.ax_tol_root, self._geometry, self._structure, 0.0,
             title=f"Root section ({self._geometry.p.naca_root})",
+            stringers=self._stringer_drawings(),
         )
         plot_spar_section(
             self.ax_tol_tip, self._geometry, self._structure, semi,
             title=f"Tip section ({self._geometry.p.naca_tip})",
+            stringers=self._stringer_drawings(),
         )
         self.tol_fig.tight_layout()
         self.tol_canvas.draw_idle()
@@ -621,6 +747,9 @@ class AutoWingApp(tk.Tk):
             ("Rib spacing", f"{structure.rib_spacing():.1f} mm"),
             ("Rib thickness", f"{structure.p.rib_thickness:.1f} mm"),
             ("Spars", f"{len(structure.p.spars)}"),
+            ("Stringers", f"{len(self._stringers)}, {self._stringer_thickness:.1f} x "
+                          f"{self._stringer_length:.1f} mm, "
+                          f"{'shown' if self._show_stringers else 'hidden'}"),
             ("Spar hole clearance", f"{self._hole_clearance:.1f} mm added to spar diameter"),
             ("Minimum spar gap", spar_gap_text),
             ("Tolerance status", message),

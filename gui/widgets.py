@@ -68,3 +68,45 @@ class SparRow(ttk.Frame):
         root_frac = self.root_pct.get() / 100.0
         tip_frac = (root_frac if self.uniform_var.get() else self.tip_pct.get() / 100.0)
         return Spar(root_frac=root_frac, tip_frac=tip_frac, diameter=self.diameter.get())
+
+
+class StringerRow(ttk.Frame):
+    """One stringer's editor row: chord position %, upper/lower side
+    checkboxes, and orientation. Edge-to-skin (the nose case) puts the
+    thin 3 mm side on the skin with the long side pointing into the wing;
+    unchecked is the flat default with the long side flat on the skin."""
+
+    def __init__(self, parent, on_remove, position_pct=50, upper=True, lower=False,
+                 edge_to_skin=False):
+        super().__init__(parent, relief="groove", borderwidth=1, padding=4)
+        self._on_remove = on_remove
+
+        top = ttk.Frame(self)
+        top.pack(fill="x")
+        self.upper_var = tk.BooleanVar(value=upper)
+        self.lower_var = tk.BooleanVar(value=lower)
+        ttk.Checkbutton(top, text="Upper", variable=self.upper_var).pack(side="left")
+        ttk.Checkbutton(top, text="Lower", variable=self.lower_var).pack(side="left")
+        ttk.Button(top, text="X", width=2, command=self._remove).pack(side="right")
+
+        self.edge_var = tk.BooleanVar(value=edge_to_skin)
+        ttk.Checkbutton(
+            top, text="3 mm side on skin (nose)", variable=self.edge_var
+        ).pack(side="left", padx=(10, 0))
+
+        self.position_pct = LabeledEntry(
+            self, "Position (% chord)", position_pct, width=6, label_width=16
+        )
+        self.position_pct.pack(anchor="w", pady=1)
+
+    def _remove(self):
+        self._on_remove(self)
+
+    def to_stringer(self):
+        """Return (chord fraction, upper, lower, edge_to_skin)."""
+        return (
+            self.position_pct.get() / 100.0,
+            self.upper_var.get(),
+            self.lower_var.get(),
+            self.edge_var.get(),
+        )

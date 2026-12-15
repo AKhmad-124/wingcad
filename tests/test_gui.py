@@ -37,6 +37,10 @@ def _reset_to_defaults(app):
     app.warn_clearance.set(True)
     app.clearance_threshold.var.set("5")
     app.hole_clearance.var.set("1")
+    app.stringer_thickness.var.set("3")
+    app.stringer_length.var.set("8")
+    app.show_stringers.set(True)
+    app._reset_stringers_to_defaults()
 
     for row in list(app.spar_rows):
         row.destroy()
@@ -73,8 +77,8 @@ def _set_uniform_small_spars(app, diameter="14"):
         row.diameter.var.set(diameter)
 
 
-def test_tabs_are_preview_tolerances_summary(window):
-    assert _tab_labels(window) == ["Preview", "Tolerances", "Summary"]
+def test_tabs_include_stringers(window):
+    assert _tab_labels(window) == ["Preview", "Tolerances", "Summary", "Stringers"]
 
 
 def test_tolerance_warning_defaults(window):
@@ -87,6 +91,30 @@ def test_default_example_has_no_tolerance_warnings(window):
     status, message = window._tolerance_summary()
     assert status is ClearanceStatus.OK
     assert message.startswith("OK")
+
+
+def test_stringer_defaults(window):
+    thickness, length, show, stringers = window._read_stringer_settings()
+
+    assert thickness == pytest.approx(3.0)
+    assert length == pytest.approx(8.0)
+    assert show is True
+    assert stringers == [
+        (pytest.approx(0.05), True, True, True),    # nose, 3 mm side on skin
+        (pytest.approx(0.20), True, False, False),  # 20% upper
+        (pytest.approx(0.25), False, True, False),  # 25% lower
+        (pytest.approx(0.50), True, True, False),   # 50% upper and lower
+        (pytest.approx(0.80), False, True, False),  # 80% lower (side to be decided)
+    ]
+
+
+def test_show_stringers_toggle_hides_tolerance_rectangles(window):
+    shown_lines = len(window.ax_tol_root.lines)
+    window.show_stringers.set(False)
+    window._refresh_preview()
+
+    assert len(window.ax_tol_root.lines) < shown_lines
+    assert window._stringer_drawings() is None
 
 
 def test_tolerances_tab_draws_root_and_tip_sections(window):
@@ -239,6 +267,7 @@ def test_summary_has_important_wing_data(window):
     assert rows["Dihedral"] == "3.0 deg"
     assert rows["Ribs"] == "8"
     assert rows["Spars"] == "2"
+    assert rows["Stringers"].startswith("5")
     assert "Wing area" in rows
     assert "Aspect ratio" in rows
     assert "Mean chord" in rows
