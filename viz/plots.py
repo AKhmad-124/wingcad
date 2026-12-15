@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 (registers 3d projection)
 
-from core.naca import AirfoilPoints, surface_split
+from core.naca import AirfoilPoints, midline_at, surface_split
 from core.geometry import WingGeometry
 from core.structure import StructureLayout
 
@@ -99,6 +99,76 @@ def stringer_rectangle_3d(geometry: WingGeometry, y: float, frac: float, side: s
     return np.array(points)
 
 
+def nose_stringer_rectangle_3d(geometry: WingGeometry, y: float,
+                               thickness_mm: float, length_mm: float):
+    """Closed Nx3 rectangle for the nose stringer at one station.
+
+    One piece dead center on the leading edge: `thickness_mm` across the
+    nose (the 3 mm side on the skin) and `length_mm` into the wing along
+    the chord from the leading edge point.
+    """
+    thickness = float(thickness_mm)
+    length = float(length_mm)
+    if not (np.isfinite(thickness) and thickness > 0 and np.isfinite(length) and length > 0):
+        raise ValueError("Nose stringer thickness and length must be above zero.")
+    station = geometry.station_at(y)
+    section = station.airfoil
+    (ux, _uy), (lx, _ly) = surface_split(section)
+    x_le = float(min(ux.min(), lx.min()))
+    z_mid = float(midline_at(section, x_le))
+    half = thickness / 2.0
+    corners_local = [
+        (x_le, z_mid - half),
+        (x_le + length, z_mid - half),
+        (x_le + length, z_mid + half),
+        (x_le, z_mid + half),
+    ]
+    points = []
+    for x_local, z_local in corners_local:
+        x3, z3 = geometry._transform_local(
+            float(x_local), float(z_local), station.chord, station.twist_deg, y
+        )
+        points.append([float(x3), float(y), float(z3)])
+    points.append(points[0])
+    return np.array(points)
+
+
+def _normalize_stringer_draw(spec):
+    """Dict or tuple stringer spec to (frac, upper, lower, edge, nose)."""
+    if isinstance(spec, dict):
+        return (
+            float(spec.get("frac", 0.0)),
+            bool(spec.get("upper", True)),
+            bool(spec.get("lower", False)),
+            bool(spec.get("edge", False)),
+            bool(spec.get("nose", False)),
+        )
+    frac, upper, lower, edge = spec[:4]
+    return float(frac), bool(upper), bool(lower), bool(edge), False
+
+
+def _stringer_dims_at(spec, y: float, geometry: WingGeometry):
+    """(thickness, length) for a stringer spec at span position y.
+
+    Specs with root/tip options interpolate linearly between root and
+    tip values along the span (a tapered stringer: for example 8 mm at
+    the root and 4 mm at the tip). Legacy tuple specs are constant.
+    """
+    if isinstance(spec, dict) and "thickness_root" in spec:
+        semi = geometry.p.semi_span()
+        span_frac = 0.0 if semi <= 0 else min(max(y / semi, 0.0), 1.0)
+        thickness = spec["thickness_root"] + span_frac * (
+            spec["thickness_tip"] - spec["thickness_root"]
+        )
+        length = spec["length_root"] + span_frac * (
+            spec["length_tip"] - spec["length_root"]
+        )
+        return float(thickness), float(length)
+    if isinstance(spec, dict):
+        return float(spec["thickness"]), float(spec["length"])
+    return float(spec[4]), float(spec[5])
+
+
 def plot_airfoil(ax, airfoil: AirfoilPoints):
     """Single airfoil section, unit chord."""
     ax.clear()
@@ -175,7 +245,8 @@ def plot_planform(ax, geometry: WingGeometry, structure: StructureLayout | None 
 
         if stringers:
             drawn_fracs = set()
-            for frac, _upper, _lower, _edge, _thickness, _length in stringers:
+            for spec in stringers:
+                frac = _normalize_stringer_draw(spec)[0]
                 if frac in drawn_fracs:
                     continue
                 drawn_fracs.add(frac)
@@ -219,7 +290,14 @@ def plot_spar_section(ax, geometry: WingGeometry, structure: StructureLayout,
         ax.plot(center[0], center[2], marker="+", color=color, markersize=6)
 
     if stringers:
-        for frac, upper, lower, edge, thickness, length in stringers:
+        for spec in stringers:
+            frac, upper, lower, edge, nose = _normalize_stringer_draw(spec)
+            thickness, length = _stringer_dims_at(spec, y, geometry)
+            if nose:
+                rect = nose_stringer_rectangle_3d(geometry, y, thickness, length)
+                ax.plot(rect[:, 0], rect[:, 2], color=STRINGER_COLOR, linewidth=1.4)
+                ax.fill(rect[:, 0], rect[:, 2], color=STRINGER_COLOR, alpha=0.35)
+                continue
             width = thickness if edge else length
             depth = length if edge else thickness
             for side, enabled in (("upper", upper), ("lower", lower)):

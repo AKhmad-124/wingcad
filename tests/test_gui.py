@@ -37,9 +37,12 @@ def _reset_to_defaults(app):
     app.warn_clearance.set(True)
     app.clearance_threshold.var.set("5")
     app.hole_clearance.var.set("1")
-    app.stringer_thickness.var.set("3")
-    app.stringer_length.var.set("8")
+    app.stringer_root_thickness.var.set("3")
+    app.stringer_root_length.var.set("8")
+    app.stringer_tip_thickness.var.set("3")
+    app.stringer_tip_length.var.set("4")
     app.show_stringers.set(True)
+    app.nose_stringer.set(True)
     app._reset_stringers_to_defaults()
 
     for row in list(app.spar_rows):
@@ -78,7 +81,7 @@ def _set_uniform_small_spars(app, diameter="14"):
 
 
 def test_tabs_include_stringers(window):
-    assert _tab_labels(window) == ["Preview", "Tolerances", "Summary", "Stringers"]
+    assert _tab_labels(window) == ["Preview", "Stringers", "Tolerances", "Summary"]
 
 
 def test_tolerance_warning_defaults(window):
@@ -94,13 +97,14 @@ def test_default_example_has_no_tolerance_warnings(window):
 
 
 def test_stringer_defaults(window):
-    thickness, length, show, stringers = window._read_stringer_settings()
+    root_t, root_l, tip_t, tip_l, show, stringers = window._read_stringer_settings()
 
-    assert thickness == pytest.approx(3.0)
-    assert length == pytest.approx(8.0)
+    assert (root_t, root_l, tip_t, tip_l) == pytest.approx((3.0, 8.0, 3.0, 4.0))
     assert show is True
-    assert stringers == [
-        (pytest.approx(0.05), True, True, True),    # nose, 3 mm side on skin
+    assert stringers[0]["nose"] is True  # dead-center nose stringer first
+    assert [
+        (s["frac"], s["upper"], s["lower"], s["edge"]) for s in stringers[1:]
+    ] == [
         (pytest.approx(0.20), True, False, False),  # 20% upper
         (pytest.approx(0.25), False, True, False),  # 25% lower
         (pytest.approx(0.50), True, True, False),   # 50% upper and lower
@@ -117,6 +121,46 @@ def test_show_stringers_toggle_hides_tolerance_rectangles(window):
     assert window._stringer_drawings() is None
 
 
+def test_stringers_tab_swaps_left_panel_sections(window):
+    try:
+        window.notebook.select(1)  # Stringers tab
+        window.update()
+        assert not window.airfoil_section.winfo_ismapped()
+        assert window.stringer_quick_section.winfo_ismapped()
+
+        window.notebook.select(0)  # back to Preview
+        window.update()
+        assert window.airfoil_section.winfo_ismapped()
+        assert not window.stringer_quick_section.winfo_ismapped()
+    finally:
+        window.notebook.select(0)
+        window.update()
+
+
+def test_stringers_tab_drawing_shows_stringers(window):
+    shown_lines = len(window.ax_str_root.lines)
+    assert shown_lines > len(window.ax_tol_root.lines) - 7  # stringer rects add lines
+
+    window.show_stringers.set(False)
+    window._refresh_preview()
+    assert len(window.ax_str_root.lines) < shown_lines
+
+
+def test_stringer_intersecting_spar_is_tolerance_error(window):
+    row = window.stringer_rows[0]
+    row.position_pct.var.set("25")
+    row.edge_var.set(True)
+    window.stringer_root_length.var.set("22")
+    window.stringer_tip_length.var.set("22")
+    window._refresh_preview()
+
+    assert "error" in _row_tags(window)[0]
+    rows = dict(window._summary_rows())
+    assert rows["Tolerance status"].startswith("ERROR")
+    assert "intersects Spar 1" in rows["Tolerance status"]
+    assert rows["Stringer checks"] != "OK"
+
+
 def test_tolerances_tab_draws_root_and_tip_sections(window):
     expected_lines = 1 + 2 * len(window.spar_rows)
     assert len(window.ax_tol_root.lines) >= expected_lines
@@ -124,7 +168,7 @@ def test_tolerances_tab_draws_root_and_tip_sections(window):
 
 
 def test_tolerance_sections_stay_inside_canvas_after_resize(window):
-    window.notebook.select(1)
+    window.notebook.select(2)  # Tolerances tab (Stringers is now tab 1)
     try:
         window.geometry("1700x950")
         window.update_idletasks()

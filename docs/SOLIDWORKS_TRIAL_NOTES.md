@@ -330,20 +330,33 @@ Further speed would need fewer, larger features, not faster calls.
 GUI only so far. SolidWorks stringer bodies are not built yet.
 
 - Wood sheet is 3 mm thick (same laser-cut sheet as the ribs). A stringer
-  cross-section is a rectangle: 3 mm by a user length, default 8 mm.
+  cross-section is a rectangle: thickness by a user length.
+- Root and tip sizes are separate options because a real stringer tapers:
+  defaults are root 3 x 8 mm and tip 3 x 4 mm (thickness x length).
+  Drawings and checks select or interpolate per section accordingly.
 - Default orientation: the long side lies on the skin (more glue area),
-  3 mm into the wing. Exception at the sharp nose: the 3 mm side lies on
+  thickness into the wing. Exception at the sharp nose: the 3 mm side lies on
   the skin and the long side points into the wing.
-- Stringers tab global controls: thickness (default 3 mm), other side
-  length (default 8 mm), and a Show stringers checkbox.
-- Default rows: nose 5% upper+lower (nose orientation), 20% upper,
-  25% lower, 50% upper+lower, 80% lower only (side still to be decided
-  by the user). Each row edits position % chord, upper and lower sides,
-  and nose orientation, and can be added or removed.
-- Drawings: rectangles in the Tolerances root/tip sections
-  (`viz.plots.stringer_rectangle_3d`, width along the surface tangent,
-  depth along the inward normal) and dashed lines in the planform.
-  Hidden when Show stringers is off.
+- The nose stringer is special: one piece dead center on the nose with its
+  own checkbox, fixed position and orientation, unlike the regular rows.
+- Tab order is Preview, Stringers, Tolerances, Summary. Selecting the
+  Stringers tab swaps the left panel top section from Airfoil options to
+  stringer size options (root/tip thickness and length, Show stringers);
+  other tabs show Airfoil again.
+- Default regular rows: 20% upper, 25% lower, 50% upper+lower, 80% lower
+  only (side still to be decided by the user). Each row edits position %
+  chord, upper and lower sides, and nose orientation, and can be added
+  or removed.
+- Drawings: rectangles in the Tolerances root/tip sections and in the
+  Stringers tab section drawing (`viz.plots.stringer_rectangle_3d` and
+  `nose_stringer_rectangle_3d`, width along the surface tangent, depth
+  along the inward normal), plus dashed lines in the planform. Hidden
+  when Show stringers is off.
+- Tolerance checks (`core.calculations.stringer_tolerance_issues`):
+  poke-through when stringer depth exceeds local airfoil thickness at
+  root or tip, stringer rectangles intersecting spar circles, and
+  stringer rectangles intersecting each other. Any issue is an ERROR in
+  the tolerance summary; spar intersections also mark that spar row.
 
 ## Remaining work
 

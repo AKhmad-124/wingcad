@@ -12,6 +12,7 @@ from core.calculations import (
     mean_chord,
     resolve_chords,
     spar_pair_clearances,
+    stringer_tolerance_issues,
     taper_ratio,
     wing_area,
 )
@@ -20,6 +21,7 @@ from core.naca import blend_airfoils, generate, midline_at, surface_split
 from core.structure import Spar, StructureLayout, StructureParams
 from viz.plots import (
     Z_THICKNESS_SCALE,
+    nose_stringer_rectangle_3d,
     plot_spar_section,
     plot_wing_3d,
     stringer_rectangle_3d,
@@ -430,3 +432,67 @@ def test_stringer_rectangle_rejects_bad_inputs():
         stringer_rectangle_3d(geometry, 0.0, 0.5, "middle", 8.0, 3.0)
     with pytest.raises(ValueError):
         stringer_rectangle_3d(geometry, 0.0, 0.5, "upper", 0.0, 3.0)
+
+
+def test_nose_stringer_rectangle_sits_dead_center_on_nose():
+    geometry = _flat_geometry()
+    rect = nose_stringer_rectangle_3d(geometry, 0.0, thickness_mm=3.0, length_mm=8.0)
+
+    assert rect.shape == (5, 3)
+    assert _rectangle_area_xz(rect) == pytest.approx(24.0, abs=0.5)
+    # Into the wing along the chord from the leading edge, 3 mm across.
+    assert rect[:, 0].min() == pytest.approx(0.0, abs=0.5)
+    assert rect[:, 0].max() == pytest.approx(8.0, abs=0.5)
+    assert rect[:, 2].max() - rect[:, 2].min() == pytest.approx(3.0, abs=0.5)
+
+
+# ---------- stringer tolerance checks ----------
+
+
+def _stringer_issues_for(specs, spars, root_t=3.0, root_l=8.0, tip_t=3.0, tip_l=4.0):
+    geometry = _flat_geometry()
+    return stringer_tolerance_issues(
+        geometry, specs, spars, root_t, root_l, tip_t, tip_l
+    )
+
+
+def test_stringer_tolerance_defaults_have_no_issues():
+    specs = [
+        {"frac": 0.0, "upper": True, "lower": True, "edge": True, "nose": True},
+        (0.20, True, False, False),
+        (0.25, False, True, False),
+        (0.50, True, True, False),
+        (0.80, False, True, False),
+    ]
+    spars = [Spar(0.25, 0.25, 6.0), Spar(0.60, 0.60, 6.0)]
+
+    assert _stringer_issues_for(specs, spars) == []
+
+
+def test_stringer_tolerance_poke_through_at_tip():
+    # 95% chord on the 150 mm tip section is only about 1 mm thick, so a
+    # flat 3 mm deep stringer pokes through the opposite skin there.
+    issues = _stringer_issues_for([(0.95, True, False, False)], [Spar(0.25, 0.25, 6.0)])
+
+    assert [i.kind for i in issues] == ["poke_through"]
+    assert "tip" in issues[0].message
+
+
+def test_stringer_tolerance_intersects_spar():
+    # Edge-oriented stringer at the spar position with 30 mm depth reaches
+    # from the upper surface down through the spar center.
+    issues = _stringer_issues_for(
+        [(0.25, True, False, True)], [Spar(0.25, 0.25, 6.0)],
+        root_t=3.0, root_l=30.0, tip_t=3.0, tip_l=30.0,
+    )
+
+    assert any(i.kind == "spar_intersection" and i.spar_index == 0 for i in issues)
+
+
+def test_stringer_tolerance_stringers_intersect_each_other():
+    issues = _stringer_issues_for(
+        [(0.50, True, True, True)], [Spar(0.25, 0.25, 6.0)],
+        root_t=3.0, root_l=30.0, tip_t=3.0, tip_l=30.0,
+    )
+
+    assert any(i.kind == "stringer_intersection" for i in issues)

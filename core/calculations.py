@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import Enum
 import math
 
-from core.naca import thickness_at
+from core.naca import thickness_at, midline_at, surface_split
 from core.geometry import WingGeometry, WingParams
 from core.structure import Spar
 
@@ -246,3 +246,251 @@ def spar_clearance(geometry: WingGeometry, spar: Spar) -> SparClearance:
         tip_thickness_mm=tip_thickness_mm,
         tip_clearance_mm=(tip_thickness_mm - spar.diameter) / 2.0,
     )
+
+
+@dataclass
+class StringerIssue:
+    kind: str  # "poke_through", "spar_intersection", or "stringer_intersection"
+    message: str
+    spar_index: int | None = None
+
+
+def _normalize_stringer(spec):
+    """(frac, upper, lower, edge_to_skin, nose) from a dict or tuple spec."""
+    if isinstance(spec, dict):
+        return (
+            float(spec.get("frac", 0.0)),
+            bool(spec.get("upper", True)),
+            bool(spec.get("lower", False)),
+            bool(spec.get("edge", False)),
+            bool(spec.get("nose", False)),
+        )
+    frac, upper, lower, edge = spec[:4]
+    return float(frac), bool(upper), bool(lower), bool(edge), False
+
+
+def _stringer_surface_frame(section_scaled, frac, side):
+    (ux, uy), (lx, ly) = surface_split(section_scaled)
+    xs, zs = (ux, uy) if side == "upper" else (lx, ly)
+    chord = float(xs.max())
+    x = min(max(float(frac), 0.0), 1.0) * chord
+    eps = 0.01 * chord
+    x1 = max(0.0, x - eps)
+    x2 = min(chord, x + eps)
+    p1 = (x1, float(_interp_z(xs, zs, x1)))
+    p2 = (x2, float(_interp_z(xs, zs, x2)))
+    point = (x, float(_interp_z(xs, zs, x)))
+    tx, tz = p2[0] - p1[0], p2[1] - p1[1]
+    norm = math.hypot(tx, tz)
+    tangent = (tx / norm, tz / norm) if norm > 0 else (1.0, 0.0)
+    return point, tangent
+
+
+def _interp_z(xs, zs, x):
+    # Local interp to avoid importing numpy behaviour differences here.
+    if x <= xs[0]:
+        return zs[0]
+    if x >= xs[-1]:
+        return zs[-1]
+    for i in range(1, len(xs)):
+        if xs[i] >= x:
+            span = xs[i] - xs[i - 1]
+            if span <= 0:
+                return zs[i]
+            t = (x - xs[i - 1]) / span
+            return zs[i - 1] + t * (zs[i] - zs[i - 1])
+    return zs[-1]
+
+
+def _stringer_rectangle_local(section_scaled, frac, side, width_mm, depth_mm):
+    point, tangent = _stringer_surface_frame(section_scaled, frac, side)
+    if side == "upper":
+        inward = (tangent[1], -tangent[0])
+    else:
+        inward = (-tangent[1], tangent[0])
+    corners = []
+    for along, into in ((-0.5, 0.0), (0.5, 0.0), (0.5, 1.0), (-0.5, 1.0)):
+        corners.append((
+            point[0] + along * width_mm * tangent[0] + into * depth_mm * inward[0],
+            point[1] + along * width_mm * tangent[1] + into * depth_mm * inward[1],
+        ))
+    return corners
+
+
+def _nose_rectangle_local(section_scaled, thickness_mm, length_mm):
+    xs_min = 0.0
+    # Leading edge x is the minimum section x (0 in scaled coordinates).
+    (ux, uy), (lx, ly) = surface_split(section_scaled)
+    xs_min = float(min(ux.min(), lx.min()))
+    z_mid = float(midline_at(section_scaled, xs_min))
+    half = float(thickness_mm) / 2.0
+    return [
+        (xs_min, z_mid - half),
+        (xs_min + float(length_mm), z_mid - half),
+        (xs_min + float(length_mm), z_mid + half),
+        (xs_min, z_mid + half),
+    ]
+
+
+def _point_in_convex_polygon(point, polygon):
+    signs = []
+    for i in range(len(polygon)):
+        x1, z1 = polygon[i]
+        x2, z2 = polygon[(i + 1) % len(polygon)]
+        cross = (x2 - x1) * (point[1] - z1) - (z2 - z1) * (point[0] - x1)
+        signs.append(cross)
+    return all(s >= -1e-9 for s in signs) or all(s <= 1e-9 for s in signs)
+
+
+def _point_segment_distance(point, a, b):
+    ax, az = a
+    bx, bz = b
+    px, pz = point
+    dx, dz = bx - ax, bz - az
+    length_sq = dx * dx + dz * dz
+    if length_sq <= 0:
+        return math.hypot(px - ax, pz - az)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (pz - az) * dz) / length_sq))
+    return math.hypot(px - (ax + t * dx), pz - (az + t * dz))
+
+
+def _point_polygon_distance(point, polygon):
+    if _point_in_convex_polygon(point, polygon):
+        return 0.0
+    return min(
+        _point_segment_distance(point, polygon[i], polygon[(i + 1) % len(polygon)])
+        for i in range(len(polygon))
+    )
+
+
+def _segments_intersect(a, b, c, d):
+    def orient(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    def on_segment(p, q, r):
+        return (
+            min(p[0], r[0]) - 1e-9 <= q[0] <= max(p[0], r[0]) + 1e-9
+            and min(p[1], r[1]) - 1e-9 <= q[1] <= max(p[1], r[1]) + 1e-9
+        )
+
+    o1, o2 = orient(a, b, c), orient(a, b, d)
+    o3, o4 = orient(c, d, a), orient(c, d, b)
+    if (o1 > 0) != (o2 > 0) and (o3 > 0) != (o4 > 0):
+        return True
+    return (
+        (abs(o1) < 1e-9 and on_segment(a, c, b))
+        or (abs(o2) < 1e-9 and on_segment(a, d, b))
+        or (abs(o3) < 1e-9 and on_segment(c, a, d))
+        or (abs(o4) < 1e-9 and on_segment(c, b, d))
+    )
+
+
+def _polygons_intersect(first, second):
+    for i in range(len(first)):
+        a, b = first[i], first[(i + 1) % len(first)]
+        for j in range(len(second)):
+            c, d = second[j], second[(j + 1) % len(second)]
+            if _segments_intersect(a, b, c, d):
+                return True
+    return _point_in_convex_polygon(first[0], second) or _point_in_convex_polygon(second[0], first)
+
+
+def stringer_tolerance_issues(geometry: WingGeometry, stringers, spars,
+                              root_thickness_mm: float, root_length_mm: float,
+                              tip_thickness_mm: float, tip_length_mm: float) -> list[StringerIssue]:
+    """Errors for stringer fit at the root and tip sections.
+
+    Checks, per section: stringer depth against local airfoil thickness
+    (poke-through), stringer rectangles against spar circles, and
+    stringer rectangles against each other. Root and tip use their own
+    thickness/length options because a real stringer tapers (for example
+    8 mm long at the root and 4 mm at the tip). Rectangles use the same
+    width/depth convention as the GUI drawings: flat orientation is
+    width = length along the skin and depth = thickness into the wing;
+    nose orientation swaps them. The special nose stringer is one
+    rectangle dead center on the leading edge.
+    """
+    dims = {
+        "root": (float(root_thickness_mm), float(root_length_mm)),
+        "tip": (float(tip_thickness_mm), float(tip_length_mm)),
+    }
+    for label, (thickness_value, length_value) in dims.items():
+        if not (math.isfinite(thickness_value) and thickness_value > 0):
+            raise ValueError(f"Stringer {label} thickness must be above zero.")
+        if not (math.isfinite(length_value) and length_value > 0):
+            raise ValueError(f"Stringer {label} length must be above zero.")
+
+    sections = [
+        ("root", geometry.root_airfoil, geometry.p.root_chord),
+        ("tip", geometry.tip_airfoil, geometry.p.tip_chord),
+    ]
+    issues: list[StringerIssue] = []
+
+    for spec in stringers:
+        frac, upper, lower, edge, nose = _normalize_stringer(spec)
+        if nose:
+            sides = ["nose"]
+        else:
+            sides = []
+            if upper:
+                sides.append("upper")
+            if lower:
+                sides.append("lower")
+        for side in sides:
+            for section_name, unit_section, chord in sections:
+                section_thickness, section_length = dims[section_name]
+                width = section_thickness if edge else section_length
+                depth = section_length if edge else section_thickness
+                scaled = unit_section.scaled(chord)
+                local_thickness = thickness_at(unit_section, frac if not nose else 0.0) * chord
+                if not nose and depth > local_thickness:
+                    issues.append(StringerIssue(
+                        "poke_through",
+                        f"Stringer at {frac * 100:.0f}% {side} pokes through the {section_name} skin "
+                        f"(depth {depth:.1f} mm > thickness {local_thickness:.1f} mm)",
+                    ))
+
+    # Rectangle intersections per section.
+    for section_name, unit_section, chord in sections:
+        section_thickness, section_length = dims[section_name]
+        scaled = unit_section.scaled(chord)
+        rectangles = []  # (label, corners)
+        for spec in stringers:
+            frac, upper, lower, edge, nose = _normalize_stringer(spec)
+            width = section_thickness if edge else section_length
+            depth = section_length if edge else section_thickness
+            if nose:
+                rectangles.append((
+                    "nose stringer",
+                    _nose_rectangle_local(scaled, section_thickness, section_length),
+                ))
+                continue
+            for side, enabled in (("upper", upper), ("lower", lower)):
+                if enabled:
+                    rectangles.append((
+                        f"stringer at {frac * 100:.0f}% {side}",
+                        _stringer_rectangle_local(scaled, frac, side, width, depth),
+                    ))
+
+        for label, corners in rectangles:
+            for i, spar in enumerate(spars):
+                spar_frac = spar.root_frac if section_name == "root" else spar.tip_frac
+                sx = spar_frac * chord
+                sz = float(midline_at(scaled, sx))
+                if _point_polygon_distance((sx, sz), corners) < float(spar.diameter) / 2.0:
+                    issues.append(StringerIssue(
+                        "spar_intersection",
+                        f"{label.capitalize()} intersects Spar {i + 1} at the {section_name}",
+                        spar_index=i,
+                    ))
+
+        for i in range(len(rectangles)):
+            for j in range(i + 1, len(rectangles)):
+                if _polygons_intersect(rectangles[i][1], rectangles[j][1]):
+                    issues.append(StringerIssue(
+                        "stringer_intersection",
+                        f"{rectangles[i][0].capitalize()} intersects "
+                        f"{rectangles[j][0]} at the {section_name}",
+                    ))
+
+    return issues

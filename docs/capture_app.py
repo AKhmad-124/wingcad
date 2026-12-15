@@ -65,7 +65,7 @@ def main():
     app.notebook.select(0)
     capture(app, "app-preview.png")
 
-    app.notebook.select(1)
+    app.notebook.select(2)  # Tolerances tab (Stringers is now tab 1)
     capture(app, "app-tolerances.png")
 
     app.destroy()

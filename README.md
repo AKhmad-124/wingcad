@@ -82,12 +82,15 @@ anything above this is easy to fit and assemble.
   and a spar-to-spar check (minimum gap column, overlap is an error)
 - Done: Summary tab: span, area, aspect ratio, mean chord, planform angles,
   rib spacing, spar count, and an overall tolerance status
-- Done (branch `gui_stringer`, GUI only): Stringers tab with wood thickness
-  (default 3 mm) and other side length (default 8 mm), per-stringer chord
-  position and upper/lower sides, a nose orientation option (3 mm side on
-  the skin), and a show/hide checkbox. Stringers draw as rectangles in the
-  tolerance section views and as dashed lines in the planform. SolidWorks
-  stringer bodies are not built yet
+- Done (branch `gui_stringer`, GUI only): Stringers tab (before Tolerances)
+  with a section drawing, separate root and tip wood sizes (thickness and
+  length, defaults root 3 x 8 mm and tip 3 x 4 mm), a special nose stringer
+  dead center on the nose with the 3 mm side on the skin, per-stringer chord
+  position and upper/lower sides, and a show/hide checkbox. Selecting the
+  Stringers tab swaps the left panel top options from Airfoil to Stringers.
+  Stringers draw as rectangles in the tolerance section views and as dashed
+  lines in the planform, and tolerance checks now cover stringer poke-through
+  and stringer/spar intersections. SolidWorks stringer bodies are not built yet
 - Done: 3D preview uses a fixed 5x thickness vertical scale and a reset button
   restores the original isometric view
 - Done (trial branch `solidworks_trial`): SolidWorks automation
@@ -156,7 +159,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-The suite currently has 212 tests: 191 core/viz/CAD helpers and 21 GUI.
+The suite currently has 220 tests: 196 core/viz/CAD helpers and 24 GUI.
 
 Coverage highlights:
 
