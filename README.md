@@ -93,7 +93,7 @@ anything above this is easy to fit and assemble.
   intersections. The SolidWorks build now also creates the stringers as
   separate unmerged square bars (like square spars) seated in notches cut
   into the rib outlines (part-level Pine material, spars Alumina):
-  a default wing with 8 stringers builds in 22.9 s with zero interference
+  a default wing with 8 stringers builds in about 26 s with zero interference
 - Done: 3D preview uses a fixed 5x thickness vertical scale and a reset button
   restores the original isometric view
 - Done (trial branch `solidworks_trial`): SolidWorks automation

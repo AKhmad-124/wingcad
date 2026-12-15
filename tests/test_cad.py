@@ -194,6 +194,7 @@ class _FakeSketchManager:
         self.in_sketch = False
         self.spline_calls = []
         self.circle_calls = []
+        self.line_calls = []
 
     def Insert3DSketch(self, update):
         if not self.in_sketch:
@@ -219,6 +220,7 @@ class _FakeSketchManager:
         return self._add_sketch_feature()
 
     def CreateLine(self, *args):
+        self.line_calls.append(args)
         if not getattr(self, "_line_feature_added", False):
             self._line_feature_added = True
             return self._add_sketch_feature()
@@ -446,8 +448,13 @@ def test_rib_outline_has_stringer_notch():
 
 def test_make_line_profile_sketch_draws_four_lines():
     model = _FakeModel()
-    corners = [(0.0, 0.0, 0.0), (0.008, 0.0, 0.0), (0.008, 0.0, 0.003), (0.0, 0.0, 0.003)]
+    corners = [(0.0, 0.0, 0.0), (8.0, 0.0, 0.0), (8.0, 0.0, 3.0), (0.0, 0.0, 3.0)]
 
     name = _make_line_profile_sketch(model, corners)
 
     assert name == "3D Sketch1"
+    assert len(model.SketchManager.line_calls) == 4
+    # Corners are given in mm; CreateLine must receive meters.
+    assert model.SketchManager.line_calls[0] == pytest.approx(
+        (0.0, 0.0, 0.0, 0.008, 0.0, 0.0)
+    )

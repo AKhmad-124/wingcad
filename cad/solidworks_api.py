@@ -224,6 +224,33 @@ def _sketch_spline_data_m(points_mm, max_points: int | None = PROFILE_MAX_POINTS
     return (local / _MM_PER_M).ravel().tolist()
 
 
+def _open_sketch_data_m(points_mm) -> list[float]:
+    """Like `_sketch_spline_data_m` but for an open spline segment (no
+    closing repeat), with near-duplicate consecutive points dropped."""
+    arr = np.asarray(points_mm, dtype=float)
+    if arr.ndim != 2 or arr.shape[1] != 3 or len(arr) < 2:
+        raise ValueError("Expected an Nx3 array with at least 2 points.")
+    kept = [arr[0]]
+    for point in arr[1:]:
+        if np.linalg.norm(point - kept[-1]) >= 0.05:
+            kept.append(point)
+    if len(kept) < 2:
+        kept = [arr[0], arr[-1]]
+    local = np.column_stack([-np.array(kept)[:, 0], np.array(kept)[:, 2],
+                             np.zeros(len(kept))])
+    return (local / _MM_PER_M).ravel().tolist()
+
+
+def _line_segment_args_m(point_a_mm, point_b_mm):
+    """CreateLine arguments (meters, datum-local) between two 3D points."""
+    a = np.asarray(point_a_mm, dtype=float)
+    b = np.asarray(point_b_mm, dtype=float)
+    return (
+        -a[0] / _MM_PER_M, a[2] / _MM_PER_M, 0.0,
+        -b[0] / _MM_PER_M, b[2] / _MM_PER_M, 0.0,
+    )
+
+
 def _slot_points_mm(center_front_mm, center_back_mm, radius_mm: float,
                     arc_points: int = SLOT_ARC_POINTS):
     """Perimeter points of the obround spar slot through one rib, in mm.
@@ -601,7 +628,10 @@ def _make_line_profile_sketch(model, corners_3d, tracker: _NameTracker | None = 
         for i in range(4):
             a = corners[i]
             b = corners[(i + 1) % 4]
-            segment = sketch_mgr.CreateLine(a[0], a[1], a[2], b[0], b[1], b[2])
+            segment = sketch_mgr.CreateLine(
+                a[0] / _MM_PER_M, a[1] / _MM_PER_M, a[2] / _MM_PER_M,
+                b[0] / _MM_PER_M, b[1] / _MM_PER_M, b[2] / _MM_PER_M,
+            )
             if segment is None:
                 raise SolidWorksError("CreateLine returned None for a rectangle profile.")
     finally:
@@ -778,14 +808,16 @@ def _local_from_3d(geometry, y, point_3d):
     return (xt + pivot, zt)
 
 
-def _rib_outline_points(geometry, y0, y1, bars, clearance_mm):
-    """Rib outline (3D points) with notches cut for every crossing stringer.
+def _rib_outline_segments(geometry, y0, y1, bars, clearance_mm):
+    """Rib outline as ordered sketch segments with rectangular notches.
 
-    The outline walks the upper surface from trailing edge to leading
-    edge, detours into each upper stringer notch, crosses the nose notch
-    at the leading edge, then walks the lower surface back to the
-    trailing edge. Notch width and depth include the stringer clearance
-    so the stringer slides into the notch during assembly.
+    Returns [("spline", points), ("lines", points), ...] in 3D walk
+    order: upper surface trailing edge to leading edge, nose notch,
+    lower surface back to the trailing edge. Spline segments follow the
+    airfoil surface; notch detours are straight line segments between
+    exact rectangle corners, so the notches stay rectangular in the
+    rib sketch and in any DXF exported from the rib face. Passing every
+    outline point through one spline instead rounded the notch corners.
     """
     station = geometry.station_at(y0)
     section = station.airfoil
@@ -831,12 +863,13 @@ def _rib_outline_points(geometry, y0, y1, bars, clearance_mm):
             max(ns) + float(clearance_mm) / 2.0,
         ))
 
-    eps = 0.4
-
     def detour(notch, descending):
+        """Rectangle corners in walk order, with small epsilon points near
+        the deep corners so the outline spline turns sharply there."""
         psurf, tangent, inward, tmin, tmax, nmax = notch
         def pt(t, n):
             return psurf + t * tangent + n * inward
+        eps = 0.4
         if descending:
             return [
                 pt(tmax, 0.0), pt(tmax, eps), pt(tmax, nmax),
@@ -848,13 +881,17 @@ def _rib_outline_points(geometry, y0, y1, bars, clearance_mm):
         ]
 
     sampled = np.linspace(0.0, 1.0, 33)
-    outline_local = []
 
-    def walk_surface(points, side_notches, descending):
-        """Sampled surface points in walk order, with notch detours inserted
-        and sampled points inside a notch range skipped (keeping them made
-        the outline self-cross and the spline creation fail)."""
-        result = []
+    def walk_segments(points, side_notches, descending):
+        """Ordered spline/line segments along one surface in walk direction.
+
+        Sampled points inside a notch range are skipped (keeping them
+        made the outline self-cross). The spline run ends at the detour
+        entry point, the detour is straight lines, and the next spline
+        run starts at the detour exit point.
+        """
+        segments = []
+        run = []
         inserted = set()
         for point in points:
             for idx, notch in enumerate(side_notches):
@@ -864,7 +901,14 @@ def _rib_outline_points(geometry, y0, y1, bars, clearance_mm):
                 t_here = float(np.dot(point - psurf, tangent))
                 crossed = t_here < tmax if descending else t_here > tmin
                 if crossed:
-                    result.extend(detour(notch, descending=descending))
+                    corners = detour(notch, descending=descending)
+                    entry = corners[0]
+                    if run and not np.allclose(run[-1], entry):
+                        run.append(entry)
+                    if run:
+                        segments.append(("spline", list(run)))
+                        run = [corners[-1]]
+                    segments.append(("lines", corners))
                     inserted.add(idx)
             inside = False
             for notch in side_notches:
@@ -874,37 +918,68 @@ def _rib_outline_points(geometry, y0, y1, bars, clearance_mm):
                     inside = True
                     break
             if not inside:
-                result.append(point)
+                run.append(point)
+        if run:
+            segments.append(("spline", run))
         for idx, notch in enumerate(side_notches):
             if idx not in inserted:
-                result.extend(detour(notch, descending=descending))
-        return result
+                segments.append(("lines", detour(notch, descending=descending)))
+        return segments
+
+    segments_local = []
+
+    # Nose notch depth: surface points with x below this are removed so
+    # the spline cannot bridge across the notch mouth at the leading
+    # edge (that bridging left rib material in the nose stringer's path).
+    nose_x_end = nose_notch[1] if nose_notch is not None else None
+
+    def nose_filtered(points):
+        if nose_x_end is None:
+            return points
+        return [p for p in points if p[0] >= nose_x_end - 1e-9]
 
     # Upper surface, trailing edge back to leading edge.
     # Descending walk meets larger surface x first.
     upper_notches = sorted(notches["upper"], key=lambda nt: nt[0][0], reverse=True)
-    outline_local.extend(walk_surface(
-        [surface_point("upper", f) for f in sampled[::-1]], upper_notches, True
-    ))
-
-    # Nose notch across the leading edge.
-    if nose_notch is not None:
-        _x_min, x_end, z_mid, half_width = nose_notch
-        outline_local.append(np.array([x_end, z_mid + half_width]))
-        outline_local.append(np.array([x_end, z_mid - half_width]))
+    upper_points = nose_filtered([surface_point("upper", f) for f in sampled[::-1]])
+    upper_segments = walk_segments(upper_points, upper_notches, True)
+    segments_local.extend(upper_segments)
 
     # Lower surface, leading edge to trailing edge.
     lower_notches = sorted(notches["lower"], key=lambda nt: nt[0][0])
-    outline_local.extend(walk_surface(
-        [surface_point("lower", f) for f in sampled], lower_notches, False
-    ))
+    lower_points = nose_filtered([surface_point("lower", f) for f in sampled])
+    lower_segments = walk_segments(lower_points, lower_notches, False)
 
+    # Nose notch across the leading edge, joining the filtered walks.
+    if nose_notch is not None and upper_segments and lower_segments:
+        _x_min, x_end, z_mid, half_width = nose_notch
+        segments_local.append(("lines", [
+            upper_segments[-1][1][-1],
+            np.array([x_end, z_mid + half_width]),
+            np.array([x_end, z_mid - half_width]),
+            lower_segments[0][1][0],
+        ]))
+    segments_local.extend(lower_segments)
+
+    segments = []
+    for kind, local_points in segments_local:
+        points = []
+        for x_local, z_local in local_points:
+            x3, z3 = geometry._transform_local(
+                float(x_local), float(z_local), chord, station.twist_deg, y0
+            )
+            points.append([float(x3), float(y0), float(z3)])
+        segments.append((kind, np.array(points)))
+    return segments
+
+
+def _rib_outline_points(geometry, y0, y1, bars, clearance_mm):
+    """Flattened rib outline points (see `_rib_outline_segments`)."""
     points = []
-    for x_local, z_local in outline_local:
-        x3, z3 = geometry._transform_local(
-            float(x_local), float(z_local), chord, station.twist_deg, y0
-        )
-        points.append([float(x3), float(y0), float(z3)])
+    for _kind, segment_points in _rib_outline_segments(geometry, y0, y1, bars, clearance_mm):
+        for point in segment_points:
+            if not points or not np.allclose(points[-1], point):
+                points.append(point)
     return np.array(points)
 
 
@@ -947,12 +1022,15 @@ def _datum_plane_at(model, offset_mm: float, tracker: _NameTracker | None = None
 
 def _make_rib_sketch(model, plane_name: str, section_points_mm,
                      slot_point_sets=(), max_points: int = PROFILE_MAX_POINTS,
-                     tracker: _NameTracker | None = None) -> str:
+                     tracker: _NameTracker | None = None, outline_segments=None) -> str:
     """2D rib sketch on a datum plane: airfoil outline plus spar slot loops.
 
-    The airfoil outline is one closed spline and each slot is one closed
-    spline inside it, so the extrude that follows gets the spar holes for
-    free, exactly as a laser profile would cut them.
+    Without outline segments the outline is one closed spline. With
+    segments (see `_rib_outline_segments`) surface runs are open splines
+    and stringer notches are straight line segments, so the notches stay
+    rectangular. Each slot is one closed spline inside the outline, so
+    the extrude that follows gets the spar holes for free, exactly as a
+    laser profile would cut them.
     """
     predicted = tracker.next_2d_sketch() if tracker is not None else None
     before = None if tracker is not None else _feature_map(model)
@@ -964,11 +1042,30 @@ def _make_rib_sketch(model, plane_name: str, section_points_mm,
         raise SolidWorksError(f"Could not select rib datum plane {plane_name!r}.")
     sketch_mgr.InsertSketch(False)
     try:
-        segment = sketch_mgr.CreateSpline2(
-            _spline_variant(_sketch_spline_data_m(section_points_mm, max_points)), False
-        )
-        if segment is None:
-            raise SolidWorksError("CreateSpline2 returned None for the rib outline.")
+        if outline_segments:
+            segment = True
+            for kind, points in outline_segments:
+                if kind == "spline":
+                    if len(points) < 2:
+                        continue
+                    segment = sketch_mgr.CreateSpline2(
+                        _spline_variant(_open_sketch_data_m(points)), False
+                    )
+                else:
+                    for i in range(len(points) - 1):
+                        segment = sketch_mgr.CreateLine(
+                            *_line_segment_args_m(points[i], points[i + 1])
+                        )
+                        if segment is None:
+                            break
+                if segment is None:
+                    raise SolidWorksError("Sketch entity creation returned None for the rib outline.")
+        else:
+            segment = sketch_mgr.CreateSpline2(
+                _spline_variant(_sketch_spline_data_m(section_points_mm, max_points)), False
+            )
+            if segment is None:
+                raise SolidWorksError("CreateSpline2 returned None for the rib outline.")
         for slot_points in slot_point_sets:
             segment = sketch_mgr.CreateSpline2(
                 _spline_variant(_sketch_spline_data_m(slot_points, None)), False

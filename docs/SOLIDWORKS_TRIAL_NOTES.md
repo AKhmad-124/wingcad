@@ -393,17 +393,27 @@ only. Wood bodies carry no per-body material override. If per-body
 named materials on every wood body are ever required again, expect
 roughly +1 s per body on top of geometry time.
 
-Timed run with 8 stringer bodies (nose plus regulars, per-stringer
-sizes) on the default wing, square-bar version: **build 22.9 s**
-(38.9 s wall including save and post-build checks; the CSV `total_s`
-column in `docs/timing_results.csv` includes those checks, `build_s`
-is the build call only), 19 bodies total, all feature errors 0, spar
-materials Alumina, and zero interference pairs of every kind in
-SolidWorks (rib-spar, rib-stringer, spar-spar, stringer-stringer, and
-stringer-spar). An earlier spline-profile version took 42.9 s build
+Timed runs with 8 stringer bodies (nose plus regulars, per-stringer
+sizes) on the default wing, square-bar version: build **22.9 s** in the
+first corrected run and **25.6 s** in the rerun after the nose-notch
+fix (both under the 30 s target; CSV `total_s` includes post-build
+checks, `build_s` is the build call only), 19 bodies total, all feature
+errors 0, spar materials Alumina, and zero interference pairs of every
+kind in SolidWorks (rib-spar, rib-stringer, spar-spar, stringer-stringer,
+and stringer-spar). An earlier spline-profile version took 42.9 s build
 because per-body named materials on all 19 bodies cost about 20 s;
 see the material tradeoff above. Timing rows are appended by
 `cad/timed_runs.py` to `docs/timing_results.csv` for later graphs.
+
+Two bugs found by measuring the first square-bar build (body bounding
+boxes): (1) line profiles were drawn in millimetres instead of metres,
+making stringer bodies about 600 m long, invisible to the interference
+check because they sat far away from the wing; always convert at the
+SketchManager boundary and sanity-check body boxes after a build.
+(2) The nose notch was bridged by the outline spline at the leading
+edge, so the nose bar interfered with every rib. Fixed by removing
+surface points inside the notch depth from both walks and joining the
+walks with the nose detour.
 
 ## Remaining work
 
