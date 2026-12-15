@@ -109,8 +109,10 @@ def _interference_pairs(session, model, spar_count):
         (n for n in by_name if n.startswith("Loft")),
         key=lambda n: int(n[4:]),
     )
-    spars = [by_name[n] for n in loft_names[1:1 + spar_count]]
-    stringers = [by_name[n] for n in loft_names[1 + spar_count:]]
+    # Build order: spars are the first loft bodies, stringers follow,
+    # and the skin loft is always last.
+    spars = [by_name[n] for n in loft_names[:spar_count]]
+    stringers = [by_name[n] for n in loft_names[spar_count:-1]] if loft_names else []
     modeler = _wrap(session.app.GetModeler(), "IModeler")
 
     def interferes(a, b):

@@ -18,6 +18,13 @@ Construction approach (see README for the full rationale):
   Spar holes are obround slots in the rib sketch (see `_slot_points_mm`):
   a laser cuts with vertical walls, so the slot must contain the tilted
   spar footprint at every depth through the rib, not just at one face.
+- Stringer pockets are cut into the finished rib bodies with loft cuts
+  (expanded square-bar lofts, see the build order note in
+  `build_wing_part`): the rib outline itself stays the clean original
+  airfoil plus spar slots. Notching the outline spline instead ruined
+  the airfoil shape and rounded the notches, so it was reverted.
+- Stringers are straight square bars (square spars): line-rectangle
+  profiles perpendicular to the bar axis, lofted root to tip.
 - Each spar is ONE continuous straight cylinder: a loft between two
   circular profiles in planes perpendicular to the spar axis at the root
   and tip centers (`WingGeometry.spar_center_3d` at the ends). A real
@@ -80,7 +87,7 @@ except ImportError:  # non-Windows platform
 
 SW_DEFAULT_TEMPLATE_PART = 8  # swUserPreferenceStringValue_e.swDefaultTemplatePart
 SW_DOC_PART = 1               # swDocumentTypes_e.swDocPART
-PROFILE_MAX_POINTS = 64       # spline points kept per airfoil profile sketch
+PROFILE_MAX_POINTS = 28       # spline points kept per airfoil profile sketch
 SLOT_ARC_POINTS = 8           # spline points per semicircle end of a spar slot
 RIB_BASE_PLANE = "Right Plane"  # XZ plane (y = 0) in the default template
 SKIN_TRANSPARENCY = 0.6       # 0 = opaque, 1 = fully transparent
@@ -500,12 +507,7 @@ def _make_spline_sketch(model, points_mm, max_points: int = PROFILE_MAX_POINTS,
     if segment is None:
         raise SolidWorksError("CreateSpline2 returned None while building a profile sketch.")
     if tracker is not None:
-        if _verify_name_selectable(model, predicted):
-            return predicted
-        name = _latest_feature_of_type(model, "3DProfileFeature")
-        if name is not None:
-            return name
-        raise SolidWorksError("New profile sketch did not appear in the feature tree.")
+        return predicted
     name = _await_new_sketch(model, before)
     if name is None:
         raise SolidWorksError("New profile sketch did not appear in the feature tree.")
@@ -637,12 +639,7 @@ def _make_line_profile_sketch(model, corners_3d, tracker: _NameTracker | None = 
     finally:
         sketch_mgr.Insert3DSketch(False)
     if tracker is not None:
-        if _verify_name_selectable(model, predicted):
-            return predicted
-        name = _latest_feature_of_type(model, "3DProfileFeature")
-        if name is not None:
-            return name
-        raise SolidWorksError("New rectangle profile sketch did not appear in the feature tree.")
+        return predicted
     name = _await_new_sketch(model, before)
     if name is None:
         raise SolidWorksError("New rectangle profile sketch did not appear in the feature tree.")
@@ -699,7 +696,10 @@ def _bar_corners(center, axis_unit, width_hint_3d, width_mm, depth_mm):
     return np.array(corners)
 
 
-def _stringer_bars(geometry, stringers):
+def _stringer_bars(geometry, stringers, width_expand_mm: float = 0.0,
+                   depth_expand_mm: float = 0.0,
+                   skin_offset_mm: float = STRINGER_SKIN_OFFSET_MM,
+                   extend_mm: float = 0.0):
     """Straight square-bar data for every stringer side.
 
     A stringer is treated exactly like a square-section spar: one
@@ -728,8 +728,10 @@ def _stringer_bars(geometry, stringers):
         )
         for side in sides:
             if nose:
-                width_root, depth_root = root_thickness, root_length
-                width_tip, depth_tip = tip_thickness, tip_length
+                width_root = root_thickness + width_expand_mm
+                depth_root = root_length + depth_expand_mm
+                width_tip = tip_thickness + width_expand_mm
+                depth_tip = tip_length + depth_expand_mm
                 centers = []
                 hints = []
                 for y in (0.0, semi):
@@ -737,24 +739,25 @@ def _stringer_bars(geometry, stringers):
                     section = station.airfoil
                     (ux, _uy), (lx, _ly) = surface_split(section)
                     x_le = float(min(ux.min(), lx.min()))
-                    depth_here = root_length if y == 0.0 else tip_length
-                    z_mid = float(midline_at(section, x_le + STRINGER_SKIN_OFFSET_MM + depth_here / 2.0))
-                    local_center = (x_le + STRINGER_SKIN_OFFSET_MM + depth_here / 2.0, z_mid)
+                    depth_here = depth_root if y == 0.0 else depth_tip
+                    center_x = x_le + skin_offset_mm + depth_here / 2.0
+                    z_mid = float(midline_at(section, center_x))
+                    local_center = (center_x, z_mid)
                     x3, z3 = geometry._transform_local(
                         local_center[0], local_center[1], station.chord, station.twist_deg, y
                     )
                     centers.append(np.array([float(x3), float(y), float(z3)]))
                     hints.append(_direction_3d_from_local(geometry, station, y, 0.0, 1.0))
             else:
-                width_root = root_thickness if edge else root_length
-                depth_root = root_length if edge else root_thickness
-                width_tip = tip_thickness if edge else tip_length
-                depth_tip = tip_length if edge else tip_thickness
+                width_root = (root_thickness if edge else root_length) + width_expand_mm
+                depth_root = (root_length if edge else root_thickness) + depth_expand_mm
+                width_tip = (tip_thickness if edge else tip_length) + width_expand_mm
+                depth_tip = (tip_length if edge else tip_thickness) + depth_expand_mm
                 centers = []
                 hints = []
                 for y, depth in ((0.0, depth_root), (semi, depth_tip)):
                     station, point, tangent, inward = _surface_frame_at(geometry, y, frac, side)
-                    local_center = point + inward * (depth / 2.0 + STRINGER_SKIN_OFFSET_MM)
+                    local_center = point + inward * (depth / 2.0 + skin_offset_mm)
                     x3, z3 = geometry._transform_local(
                         float(local_center[0]), float(local_center[1]),
                         station.chord, station.twist_deg, y,
@@ -769,6 +772,11 @@ def _stringer_bars(geometry, stringers):
             if axis_norm == 0:
                 raise ValueError("Stringer axis has zero length.")
             axis_unit = axis / axis_norm
+            if extend_mm:
+                # Cut tools extend past both ends so end-profile plane
+                # differences can never leave slivers at the end ribs.
+                centers[0] = centers[0] - axis_unit * float(extend_mm)
+                centers[1] = centers[1] + axis_unit * float(extend_mm)
             bars.append({
                 "side": side,
                 "frac": frac,
@@ -1004,12 +1012,7 @@ def _datum_plane_at(model, offset_mm: float, tracker: _NameTracker | None = None
     if feat is None:
         raise SolidWorksError(f"InsertRefPlane failed for offset {offset_mm} mm.")
     if tracker is not None:
-        if _verify_name_selectable(model, predicted, "PLANE"):
-            return predicted
-        name = _latest_feature_of_type(model, "RefPlane")
-        if name is not None and name not in ("Front Plane", "Top Plane", "Right Plane"):
-            return name
-        raise SolidWorksError(f"Datum plane at offset {offset_mm} mm never appeared.")
+        return predicted
     try:
         model.ForceRebuild3(False)
     except Exception:
@@ -1036,7 +1039,6 @@ def _make_rib_sketch(model, plane_name: str, section_points_mm,
     before = None if tracker is not None else _feature_map(model)
     sketch_mgr = _wrap(model.SketchManager, "ISketchManager")
     extension = _wrap(model.Extension, "IModelDocExtension")
-    model.ClearSelection2(True)
     ok = extension.SelectByID2(plane_name, "PLANE", 0, 0, 0, False, 0, None, 0)
     if not ok:
         raise SolidWorksError(f"Could not select rib datum plane {plane_name!r}.")
@@ -1075,20 +1077,20 @@ def _make_rib_sketch(model, plane_name: str, section_points_mm,
     finally:
         sketch_mgr.InsertSketch(False)
     if tracker is not None:
-        if _verify_name_selectable(model, predicted):
-            return predicted
-        name = _latest_feature_of_type(model, "ProfileFeature")
-        if name is not None:
-            return name
-        raise SolidWorksError("New rib sketch did not appear in the feature tree.")
+        return predicted
     name = _await_new_sketch(model, before)
     if name is None:
         raise SolidWorksError("New rib sketch did not appear in the feature tree.")
     return name
 
 
-def _extrude_sketch(model, sketch_name: str, depth_mm: float):
-    """Base-extrude a sketch along its plane normal. Returns the feature."""
+def _extrude_sketch(model, sketch_name: str, depth_mm: float, start_offset_mm: float = 0.0):
+    """Base-extrude a sketch along its plane normal. Returns the feature.
+
+    A nonzero start offset uses swStartOffset (=3): the extrusion starts
+    that far from the sketch plane, which lets every rib sketch live on
+    the Right Plane instead of needing its own datum plane per rib.
+    """
     depth = float(depth_mm)
     if depth <= 0:
         raise ValueError("Extrude depth must be greater than zero.")
@@ -1098,12 +1100,14 @@ def _extrude_sketch(model, sketch_name: str, depth_mm: float):
     ok = extension.SelectByID2(sketch_name, "SKETCH", 0, 0, 0, False, 0, None, 0)
     if not ok:
         raise SolidWorksError(f"Could not select sketch {sketch_name!r} for extrusion.")
+    start_offset = float(start_offset_mm)
+    start_condition = 3 if start_offset else 0  # swStartOffset / swStartSketchPlane
     feat = feature_mgr.FeatureExtrusion2(
         True, False, False, 0, 0, depth / _MM_PER_M, 0.0,
         False, False, False, False, 0.0, 0.0,
-        False, False, False, False, False, False, True, 0, 0.0, False,
+        False, False, False, False, False, False, True,
+        start_condition, start_offset / _MM_PER_M, False,
     )
-    model.ClearSelection2(True)
     if feat is None:
         raise SolidWorksError(f"Extrusion of sketch {sketch_name!r} failed.")
     return feat
@@ -1134,9 +1138,38 @@ def _loft_profiles(model, *sketch_names: str, merge: bool = False):
         False, False, False, 0.0, 0.0, 0,
         merge, False, False, 0,
     )
-    model.ClearSelection2(True)
     if feat is None:
         raise SolidWorksError(f"Loft through profiles {sketch_names!r} failed.")
+    return feat
+
+
+def _cut_loft_profiles(model, *sketch_names: str):
+    """Loft CUT through two or more sketches, removing material they pass through.
+
+    Uses IFeatureManager.InsertCutBlend (12 arguments). Scoped cuts
+    (UseFeatScope with selected bodies) failed in every tested mark
+    combination on SW 2025, so the build order does the scoping instead:
+    stringer cuts run while only ribs exist, before the skin is built.
+    """
+    if len(sketch_names) < 2:
+        raise ValueError("A cut loft needs at least two profile sketches.")
+    model.ClearSelection2(True)
+    extension = _wrap(model.Extension, "IModelDocExtension")
+    results = []
+    for i, name in enumerate(sketch_names):
+        results.append(extension.SelectByID2(
+            name, "SKETCH", 0, 0, 0, i > 0, 1, None, 0
+        ))
+    if not all(results):
+        raise SolidWorksError(
+            f"Could not select cut loft profiles {sketch_names!r} (results: {results})."
+        )
+    feature_mgr = _wrap(model.FeatureManager, "IFeatureManager")
+    feat = feature_mgr.InsertCutBlend(
+        False, False, False, 1.0, 0, 0, False, 0.0, 0.0, 0, False, False,
+    )
+    if feat is None:
+        raise SolidWorksError(f"Cut loft through profiles {sketch_names!r} failed.")
     return feat
 
 
@@ -1341,6 +1374,7 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
     app = session.app
     try:
         app.CommandInProgress = True
+        app.Visible = False
     except Exception:
         pass
     try:
@@ -1354,6 +1388,7 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
     finally:
         try:
             app.CommandInProgress = False
+            app.Visible = True
         except Exception:
             pass
 
@@ -1397,19 +1432,9 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
     except Exception:
         pass
 
-    report("Building the skin loft (root and tip sections)...")
-    root_sketch = _make_spline_sketch(
-        model, geometry.station_at(0.0).points_3d, tracker=tracker
-    )
-    tip_sketch = _make_spline_sketch(
-        model, geometry.station_at(semi).points_3d, tracker=tracker
-    )
-    skin_feature = _loft_profiles(model, root_sketch, tip_sketch, merge=False)
-    try:
-        _set_feature_transparency(skin_feature)
-    except Exception as exc:
-        report(f"  warning: could not set skin transparency ({exc})")
-    report("Skin loft done.")
+    # Build order matters: ribs first, then stringer pocket cuts (only
+    # ribs exist yet, so the unscoped cut lofts can only cut ribs), then
+    # spars and stringer bars, and the skin loft last so it is never cut.
 
     # One straight axis per spar, root center to tip center. Both the spar
     # cylinder and every rib slot are built from this same axis, so they
@@ -1423,6 +1448,16 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
     if not (math.isfinite(stringer_clearance_mm) and stringer_clearance_mm >= 0):
         raise ValueError("Stringer clearance must be a finite number >= 0.")
     stringer_bars = _stringer_bars(geometry, stringers) if stringers else []
+    cut_bars = (
+        _stringer_bars(
+            geometry, stringers,
+            width_expand_mm=stringer_clearance_mm,
+            depth_expand_mm=stringer_clearance_mm + STRINGER_SKIN_OFFSET_MM,
+            skin_offset_mm=-stringer_clearance_mm / 2.0,
+            extend_mm=5.0,
+        )
+        if stringers else []
+    )
 
     report("Building ribs (base extrudes with spar slots)...")
     thickness = float(structure.p.rib_thickness)
@@ -1445,25 +1480,28 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
                 _spar_slot_radius(spar.diameter, spar_hole_clearance_mm),
             ))
 
-        plane_name = _datum_plane_at(model, y0, tracker=tracker)
-        if stringer_bars:
-            outline_points = _rib_outline_points(
-                geometry, y0, y1, stringer_bars, stringer_clearance_mm
-            )
-            sketch_name = _make_rib_sketch(
-                model, plane_name, outline_points, slots,
-                max_points=None, tracker=tracker,
-            )
-        else:
-            sketch_name = _make_rib_sketch(
-                model, plane_name, geometry.station_at(y0).points_3d, slots,
-                tracker=tracker,
-            )
-        rib_feature = _extrude_sketch(model, sketch_name, y1 - y0)
+        # Original clean rib profile: airfoil outline plus spar slots only.
+        # Stringer pockets are cut afterwards with loft cuts (see below).
+        # Every rib sketch lives on the Right Plane; the extrude start
+        # offset places the slab at this rib's span position, so no datum
+        # planes are needed.
+        sketch_name = _make_rib_sketch(
+            model, RIB_BASE_PLANE, geometry.station_at(y0).points_3d, slots,
+            tracker=tracker,
+        )
+        rib_feature = _extrude_sketch(model, sketch_name, y1 - y0, start_offset_mm=y0)
         body_name = _feature_name(rib_feature)
         if body_name is not None:
             material_assignments.append((body_name, RIB_MATERIAL))
         report(f"  rib {i + 1}/{len(rib_ys)} done")
+
+    if cut_bars:
+        report("Cutting stringer pockets through ribs (loft cuts)...")
+        for cut_count, bar in enumerate(cut_bars, start=1):
+            first = _make_line_profile_sketch(model, bar["root_corners"], tracker=tracker)
+            second = _make_line_profile_sketch(model, bar["tip_corners"], tracker=tracker)
+            _cut_loft_profiles(model, first, second)
+            report(f"  stringer pocket {cut_count} cut ({bar['side']})")
 
     report("Building spars (one continuous cylinder per spar)...")
     for i, (spar, (axis_root, axis_tip)) in enumerate(zip(structure.p.spars, spar_axes)):
@@ -1499,6 +1537,20 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
                 material_assignments.append((body_name, RIB_MATERIAL))
             report(f"  stringer {stringer_count} done ({bar['side']})")
 
+    report("Building the skin loft (root and tip sections)...")
+    root_sketch = _make_spline_sketch(
+        model, geometry.station_at(0.0).points_3d, tracker=tracker
+    )
+    tip_sketch = _make_spline_sketch(
+        model, geometry.station_at(semi).points_3d, tracker=tracker
+    )
+    skin_feature = _loft_profiles(model, root_sketch, tip_sketch, merge=False)
+    try:
+        _set_feature_transparency(skin_feature)
+    except Exception as exc:
+        report(f"  warning: could not set skin transparency ({exc})")
+    report("Skin loft done.")
+
     # Materials, speed edition: assigning a named material per body costs
     # about a second per body on a large document (measured 21 s for 19
     # bodies) because each assignment recomputes that feature. With many
@@ -1515,10 +1567,8 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
     for body_name in _apply_body_materials(model, spar_assignments):
         report(f"  warning: could not set material on body {body_name}")
 
-    try:
-        model.EditRebuild3()
-    except Exception:
-        pass
+    # No final rebuild: every feature already rebuilt as it was created,
+    # and an extra full rebuild measured seconds for no geometry change.
     try:
         feature_mgr.EnableFeatureTree = True
         feature_mgr.EnableFeatureTreeWindow = True

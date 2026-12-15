@@ -355,12 +355,14 @@ def test_make_rib_sketch_draws_outline_and_slots_on_plane():
 def test_extrude_sketch_passes_depth_meters_and_no_merge():
     model = _FakeModel()
 
-    _extrude_sketch(model, "Sketch1", depth_mm=3.0)
+    _extrude_sketch(model, "Sketch1", depth_mm=3.0, start_offset_mm=250.0)
 
     args = model.extrude_calls[0]
     assert len(args) == 23
     assert args[5] == pytest.approx(0.003)  # D1 depth in meters
     assert args[17] is False  # Merge stays off: separate bodies
+    assert args[20] == 3  # swStartOffset
+    assert args[21] == pytest.approx(0.25)  # start offset in meters
 
 
 # ---------- stringer profile geometry ----------

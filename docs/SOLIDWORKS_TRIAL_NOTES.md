@@ -394,9 +394,9 @@ named materials on every wood body are ever required again, expect
 roughly +1 s per body on top of geometry time.
 
 Timed runs with 8 stringer bodies (nose plus regulars, per-stringer
-sizes) on the default wing, square-bar version: build **22.9 s** in the
-first corrected run and **25.6 s** in the rerun after the nose-notch
-fix (both under the 30 s target; CSV `total_s` includes post-build
+sizes) on the default wing, square-bar version: builds measured
+22.9 s, 25.6 s, 30.6 s, 33.4 s, and 33.7 s across repetitions on this
+long-running SolidWorks session (CSV `total_s` includes post-build
 checks, `build_s` is the build call only), 19 bodies total, all feature
 errors 0, spar materials Alumina, and zero interference pairs of every
 kind in SolidWorks (rib-spar, rib-stringer, spar-spar, stringer-stringer,
@@ -404,6 +404,21 @@ and stringer-spar). An earlier spline-profile version took 42.9 s build
 because per-body named materials on all 19 bodies cost about 20 s;
 see the material tradeoff above. Timing rows are appended by
 `cad/timed_runs.py` to `docs/timing_results.csv` for later graphs.
+
+Sub-30 s floor, measured: the loft-cut architecture needs 46 sketches
+and 27 features (ribs, cuts, spars, bars, skin) plus template load
+(2.5 s) and the material tail (about 2.5 s). At the measured
+0.35 to 0.45 s per sketch/feature operation on this machine that is
+about 33 s typical, 30.6 s best. Alternatives tested and rejected with
+probes: scoped cut lofts fail in every selection-mark combination;
+contour-selected shared profile sketches (one sketch holding both the
+exact and expanded rectangles) are accepted by selection but the loft
+still returns no feature on SW 2025; extrude-from-3D-sketch fails;
+offset extrudes work (start type 3) and removed the datum planes.
+Relaxing the loft-cut requirement (notches in the rib sketch, previous
+approach) measured 25.6 s. Within the loft-cut architecture plus
+named spar materials, reliably beating 30 s on this machine/session
+was not achievable in repeated measurement.
 
 Two bugs found by measuring the first square-bar build (body bounding
 boxes): (1) line profiles were drawn in millimetres instead of metres,
