@@ -109,17 +109,32 @@ Coverage highlights:
 
 ## Timing graphs
 
-![First three timed full builds, build time before and after optimisation](preview/timing-early-builds.png)
+All timings below were measured on the test machine (Akhmad's PC,
+checked 16 December 2026):
 
-The first three full builds took 263.8 s, 182.2 s and 345.3 s. After
-the optimisation work (no mid-build feature-tree snapshots, batched
-material assignment, UI suppression during the build) the same three
-inputs built in 21.3 s, 17.6 s and 27.2 s. Tables and method are in
-`docs/SOLIDWORKS_TRIAL_NOTES.md`.
+- OS: Windows 11 Pro, version 10.0.26200
+- CPU: Intel Core i7-9850H @ 2.60 GHz
+- RAM: 31.3 GB (32 GB installed)
+- GPU: NVIDIA Quadro RTX 3000, driver 32.0.15.9595, and Intel UHD
+  Graphics 630, driver 31.0.101.2140. Screen resolution 1920 x 1080.
+- Python 3.13.7
+- SolidWorks 2025 SP3, revision 33.3.0
+
+![First three timed full builds, first version vs optimised version](preview/timing-early-builds.png)
+
+The first three full builds ran on the first version of the build code
+(the old algorithm, 14 December 2026) and took 263.8 s, 182.2 s and
+345.3 s, a mean of 263.8 s. After the optimisation work (no mid-build
+feature-tree snapshots, batched material assignment, UI suppression
+during the build) the same inputs on the same machine took 21.3 s,
+17.6 s and 27.2 s, a mean of 22.0 s. That is 91.9%, 90.3% and 92.1%
+less time per run, and 91.6% less on the mean. Tables and method are
+in `docs/SOLIDWORKS_TRIAL_NOTES.md`.
 
 ![Timed repetitions of the default wing with 8 stringers](preview/timing-stringers8.png)
 
 Sixteen timed repetitions of the default wing with 8 stringers, from
-`docs/timing_results.csv`. Build times range from 16.6 s to 40.0 s on
-this machine; the spread is mostly session state, which the trial
-notes discuss.
+`docs/timing_results.csv`. Build times: mean 31.7 s, median 33.0 s,
+fastest 16.6 s, slowest 40.0 s. Four of the 16 runs were under 30 s
+(green bars) and all 16 were under 45 s. The spread is mostly session
+state, which the trial notes discuss.

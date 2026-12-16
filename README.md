@@ -86,7 +86,7 @@ The full done list, test coverage and branch state are in `docs/STATUS.md`. In s
 
 ![Timed repetitions of the default wing with 8 stringers](docs/preview/timing-stringers8.png)
 
-Build times for the default wing with 8 stringers, 16 runs on this machine (16.6 to 40.0 s). The raw data is in `docs/timing_results.csv`, and the first builds before and after optimisation are graphed in `docs/STATUS.md`.
+Build times for the default wing with 8 stringers, 16 runs on the test machine: mean 31.7 s, median 33.0 s, fastest 16.6 s, slowest 40.0 s, with 4 runs under 30 s and all 16 under 45 s. The raw data is in `docs/timing_results.csv`. Machine specs, the first version builds (182 to 345 s) and the 91.6% optimisation are in `docs/STATUS.md`.
 
 ## Next steps
 1. Cut a physical rib with the obround slot and check the spar fit by hand. If the fit is wrong, fall back to the boolean-cut comparison in `docs/CONSTRUCTION.md` and re-cut.
