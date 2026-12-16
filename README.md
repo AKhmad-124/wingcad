@@ -150,3 +150,7 @@ On the Mac, `hw.memsize` is in bytes. To find your SolidWorks version, open Soli
 ## Thank you
 
 Thank you to everyone who downloads AutoWing, tries it on their own machine, and sends back hardware info, benchmark results, bug reports and feature ideas. Every reply helps make the next version better, and I really appreciate the time it takes to run the tests and write it all up.
+
+## Star this repo
+
+If AutoWing is useful to you, please star it on GitHub: https://github.com/AKhmad-124/wingcad
