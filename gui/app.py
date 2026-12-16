@@ -61,7 +61,8 @@ class AutoWingApp(tk.Tk):
         self._threshold = 5.0
         self._hole_clearance = 1.0
         self._show_stringers = True
-        self._stringer_clearance = 1.0
+        self._stringer_side_tolerance = 1.0
+        self._stringer_lower_tolerance = 1.0
         self._stringers = []
 
         self._build_layout()
@@ -358,20 +359,34 @@ class AutoWingApp(tk.Tk):
             wraplength=850,
         ).pack(anchor="w", pady=(0, 6))
 
-        show_controls = ttk.Frame(pad)
+        body = ttk.Frame(pad)
+        body.pack(fill="both", expand=True)
+        left = ttk.Frame(body)
+        left.pack(side="left", fill="y", padx=(0, 12))
+        right = ttk.Frame(body)
+        right.pack(side="left", fill="both", expand=True)
+
+        show_controls = ttk.Frame(left)
         show_controls.pack(fill="x", pady=(2, 6))
         self.show_stringers = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             show_controls, text="Show stringers", variable=self.show_stringers,
             command=self._refresh_preview,
         ).pack(side="left")
-        self.stringer_clearance = LabeledEntry(
-            show_controls, "Stringer clearance (mm)", 1.0, width=8, label_width=24
+        self.stringer_side_tolerance = LabeledEntry(
+            show_controls, "Side tolerance (mm)", 1.0, width=8, label_width=20
         )
-        self.stringer_clearance.pack(side="left", padx=(16, 0))
-        self.stringer_clearance.entry.bind("<Return>", lambda _e: self._refresh_preview())
+        self.stringer_side_tolerance.pack(side="left", padx=(16, 0))
+        self.stringer_side_tolerance.entry.bind("<Return>", lambda _e: self._refresh_preview())
+        self.stringer_side_tolerance.entry.bind("<FocusOut>", lambda _e: self._refresh_preview())
+        self.stringer_lower_tolerance = LabeledEntry(
+            show_controls, "Lower tolerance (mm)", 1.0, width=8, label_width=21
+        )
+        self.stringer_lower_tolerance.pack(side="left", padx=(16, 0))
+        self.stringer_lower_tolerance.entry.bind("<Return>", lambda _e: self._refresh_preview())
+        self.stringer_lower_tolerance.entry.bind("<FocusOut>", lambda _e: self._refresh_preview())
 
-        nose_frame = ttk.Frame(pad, relief="groove", borderwidth=1, padding=6)
+        nose_frame = ttk.Frame(left, relief="groove", borderwidth=1, padding=6)
         nose_frame.pack(fill="x", pady=(0, 8))
         self.nose_stringer = tk.BooleanVar(value=True)
         ttk.Checkbutton(
@@ -396,9 +411,9 @@ class AutoWingApp(tk.Tk):
         ):
             entry.entry.bind("<Return>", lambda _e: self._refresh_preview())
 
-        ttk.Separator(pad).pack(fill="x", pady=4)
-        ttk.Label(pad, text="Stringer positions", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
-        scroll_frame = ttk.Frame(pad)
+        ttk.Separator(left).pack(fill="x", pady=4)
+        ttk.Label(left, text="Stringer positions", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
+        scroll_frame = ttk.Frame(left)
         scroll_frame.pack(fill="x", pady=2)
         rows_canvas = tk.Canvas(scroll_frame, height=190, highlightthickness=0)
         rows_scrollbar = ttk.Scrollbar(
@@ -414,22 +429,27 @@ class AutoWingApp(tk.Tk):
         rows_canvas.pack(side="left", fill="both", expand=True)
         rows_scrollbar.pack(side="right", fill="y")
         ttk.Button(
-            pad, text="+ Add stringer", command=lambda: self._add_stringer_row()
+            left, text="+ Add stringer", command=lambda: self._add_stringer_row()
         ).pack(anchor="w", pady=(4, 0))
 
         ttk.Label(
-            pad,
+            left,
             text="The 80% stringer side is still to be decided.",
             foreground="#1a7f37",
             font=("", 9, "italic"),
         ).pack(anchor="w", pady=(10, 0))
 
-        ttk.Separator(pad).pack(fill="x", pady=8)
-        ttk.Label(pad, text="Sections with stringers", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
+        ttk.Label(right, text="Tolerance expansion", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
+        self.diag_fig = plt.Figure(figsize=(6, 2.6))
+        self.ax_diag = self.diag_fig.add_subplot(111)
+        self.diag_canvas = FigureCanvasTkAgg(self.diag_fig, master=right)
+        self.diag_canvas.get_tk_widget().pack(fill="x", pady=(0, 8))
+
+        ttk.Label(right, text="Sections with stringers", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
         self.str_fig = plt.Figure(figsize=(8, 3.0))
         self.ax_str_root = self.str_fig.add_subplot(121)
         self.ax_str_tip = self.str_fig.add_subplot(122)
-        self.str_canvas = FigureCanvasTkAgg(self.str_fig, master=pad)
+        self.str_canvas = FigureCanvasTkAgg(self.str_fig, master=right)
         self.str_canvas.get_tk_widget().pack(fill="both", expand=True)
 
     # ---------- stringer rows ----------
@@ -467,9 +487,12 @@ class AutoWingApp(tk.Tk):
                 raise ValueError(f"{label_prefix} {label} must be a finite number above zero.")
 
     def _read_stringer_settings(self):
-        clearance = self.stringer_clearance.get()
-        if not math.isfinite(clearance) or clearance < 0:
-            raise ValueError("Stringer clearance must be a finite number >= 0.")
+        side_tolerance = self.stringer_side_tolerance.get()
+        lower_tolerance = self.stringer_lower_tolerance.get()
+        if not math.isfinite(side_tolerance) or side_tolerance < 0:
+            raise ValueError("Stringer side tolerance must be a finite number >= 0.")
+        if not math.isfinite(lower_tolerance) or lower_tolerance < 0:
+            raise ValueError("Stringer lower tolerance must be a finite number >= 0.")
         stringers = []
         if self.nose_stringer.get():
             nose_dims = (
@@ -497,7 +520,7 @@ class AutoWingApp(tk.Tk):
                 spec["thickness_tip"], spec["length_tip"],
             ))
             stringers.append(spec)
-        return self.show_stringers.get(), clearance, stringers
+        return self.show_stringers.get(), side_tolerance, lower_tolerance, stringers
 
     def _stringer_drawings(self):
         if not self._show_stringers:
@@ -520,6 +543,70 @@ class AutoWingApp(tk.Tk):
         )
         self.str_fig.tight_layout()
         self.str_canvas.draw_idle()
+
+    def _draw_tolerance_diagram(self):
+        """Schematic in the Stringers tab: tolerance adds half each side
+        and the full amount downward, nothing upward (flush with skin)."""
+        if not hasattr(self, "diag_fig"):
+            return
+        ax = self.ax_diag
+        ax.clear()
+        ax.axis("off")
+        side = float(self._stringer_side_tolerance)
+        lower = float(self._stringer_lower_tolerance)
+        # Schematic units: bar 40 wide x 18 deep, tolerances exaggerated x3.
+        half_w, depth = 20.0, 18.0
+        side_px = side * 3.0
+        lower_px = lower * 3.0
+        # Skin surface line.
+        ax.plot([-38, 38], [0, 0], color="#1f6feb", linewidth=2.5)
+        ax.text(-37, 3, "skin surface", fontsize=9, color="#1f6feb", va="bottom")
+        # Expanded (tolerance) rectangle, dashed, top flush with skin.
+        expanded = [
+            (-half_w - side_px, 0.0), (half_w + side_px, 0.0),
+            (half_w + side_px, -(depth + lower_px)),
+            (-half_w - side_px, -(depth + lower_px)),
+            (-half_w - side_px, 0.0),
+        ]
+        ex = [p[0] for p in expanded]
+        ez = [p[1] for p in expanded]
+        ax.plot(ex, ez, color="#d1242f", linewidth=1.6, linestyle="--")
+        # Actual stringer rectangle, solid.
+        bar = [
+            (-half_w, 0.0), (half_w, 0.0), (half_w, -depth), (-half_w, -depth),
+            (-half_w, 0.0),
+        ]
+        bx = [p[0] for p in bar]
+        bz = [p[1] for p in bar]
+        ax.fill(bx, bz, color="#8a5a2b", alpha=0.35)
+        ax.plot(bx, bz, color="#8a5a2b", linewidth=2.0)
+        # Side arrows (half tolerance each side).
+        for x_edge, x_out, align in (
+            (-half_w, -half_w - side_px, "right"),
+            (half_w, half_w + side_px, "left"),
+        ):
+            ax.annotate(
+                "", xy=(x_out, -depth / 2), xytext=(x_edge, -depth / 2),
+                arrowprops=dict(arrowstyle="<->", color="#d1242f", lw=1.4),
+            )
+        ax.text(0, -(depth + lower_px) - 5, f"side tol {side:.1f} mm (half each side)",
+                ha="center", va="top", fontsize=9, color="#d1242f")
+        # Lower arrow (full tolerance down).
+        ax.annotate(
+            "", xy=(half_w + side_px + 4, -(depth + lower_px)),
+            xytext=(half_w + side_px + 4, -depth),
+            arrowprops=dict(arrowstyle="<->", color="#d1242f", lw=1.4),
+        )
+        ax.text(half_w + side_px + 6, -(depth + lower_px / 2),
+                f"lower +{lower:.1f} mm", fontsize=9,
+                color="#d1242f", va="center")
+        ax.text(0, 7, "up: +0 (flush with skin)", ha="center", fontsize=9,
+                color="#1a7f37")
+        ax.set_xlim(-58, 86)
+        ax.set_ylim(-38, 14)
+        ax.set_aspect("equal")
+        self.diag_fig.tight_layout()
+        self.diag_canvas.draw_idle()
 
     # ---------- spar rows ----------
 
@@ -646,7 +733,8 @@ class AutoWingApp(tk.Tk):
             )
             (
                 self._show_stringers,
-                self._stringer_clearance,
+                self._stringer_side_tolerance,
+                self._stringer_lower_tolerance,
                 self._stringers,
             ) = self._read_stringer_settings()
             self._geometry = WingGeometry(wing_params)
@@ -668,6 +756,7 @@ class AutoWingApp(tk.Tk):
 
         self._refresh_tolerances()
         self._draw_stringer_sections()
+        self._draw_tolerance_diagram()
         self._refresh_summary()
         self.status_var.set("Preview updated.")
 
@@ -696,6 +785,8 @@ class AutoWingApp(tk.Tk):
             self._geometry,
             self._stringers,
             [row.to_spar() for row in self.spar_rows],
+            self._stringer_side_tolerance,
+            self._stringer_lower_tolerance,
         )
 
     def _stringer_issues(self):
@@ -884,7 +975,8 @@ class AutoWingApp(tk.Tk):
             ("Rib thickness", f"{structure.p.rib_thickness:.1f} mm"),
             ("Spars", f"{len(structure.p.spars)}"),
             ("Stringers", f"{len(self._stringers)} (per-stringer sizes), "
-                          f"clearance {self._stringer_clearance:.1f} mm, "
+                          f"side tol {self._stringer_side_tolerance:.1f} mm, "
+                          f"lower tol {self._stringer_lower_tolerance:.1f} mm, "
                           f"{'shown' if self._show_stringers else 'hidden'}"),
             ("Spar hole clearance", f"{self._hole_clearance:.1f} mm added to spar diameter"),
             ("Minimum spar gap", spar_gap_text),
@@ -956,7 +1048,8 @@ class AutoWingApp(tk.Tk):
                     status_cb=queue_status,
                     spar_hole_clearance_mm=self._hole_clearance,
                     stringers=self._stringer_drawings(),
-                    stringer_clearance_mm=self._stringer_clearance,
+                    stringer_side_tolerance_mm=self._stringer_side_tolerance,
+                    stringer_lower_tolerance_mm=self._stringer_lower_tolerance,
                 )
                 queue_status("Wing sent to SolidWorks.")
             except Exception as exc:

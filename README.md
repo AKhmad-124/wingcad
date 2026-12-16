@@ -23,6 +23,13 @@ The Tolerances tab draws the root and tip sections with each spar centered on
 the mid-thickness line, followed by the clearance table. Warning and error
 states color the table text only, not the row.
 
+![AutoWing app - Stringers tab](docs/preview/app-stringers.png)
+
+The Stringers tab holds everything stringer related: per-stringer root and
+tip sizes, side and lower tolerances with an expansion diagram (half the
+side tolerance each side, full lower tolerance down, nothing upward), the
+special nose stringer settings, and the section drawing with stringers.
+
 App screenshots are captured from the running app with:
 
 ```
@@ -91,11 +98,12 @@ anything above this is easy to fit and assemble.
   lines in the planform, appear as rows in the tolerance table,
   and tolerance checks cover stringer poke-through and stringer/spar
   intersections. The SolidWorks build now also creates the stringers as
-  separate unmerged square bars (like square spars) seated in notches cut
-  into the rib outlines (part-level Pine material, spars Alumina):
-  a default wing with 8 stringers builds in about 31 to 34 s (best 30.6 s
-  measured) with zero interference; see the timing floor discussion in
-  `docs/SOLIDWORKS_TRIAL_NOTES.md`
+  separate unmerged square bars (like square spars) seated in pockets cut
+  through the plain rib bodies with expanded loft cuts (part-level Pine
+  material, spars Alumina): a default wing with 8 stringers builds in
+  about 31 to 37 s depending on whether the window is watched (best
+  30.6 s measured) with zero interference; see the timing floor
+  discussion in `docs/SOLIDWORKS_TRIAL_NOTES.md`
 - Done: 3D preview uses a fixed 5x thickness vertical scale and a reset button
   restores the original isometric view
 - Done (trial branch `solidworks_trial`): SolidWorks automation
@@ -164,7 +172,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-The suite currently has 226 tests: 202 core/viz/CAD helpers and 24 GUI.
+The suite currently has 228 tests: 203 core/viz/CAD helpers and 25 GUI.
 
 Coverage highlights:
 

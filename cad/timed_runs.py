@@ -156,7 +156,8 @@ def run_case(session, label, params, struct_params, stringers, close_after):
         status_cb=lambda msg: print(f"  [{time.perf_counter()-t0:6.1f}s] {msg}", flush=True),
         spar_hole_clearance_mm=1.0,
         stringers=stringers if stringers else None,
-        stringer_clearance_mm=1.0,
+        stringer_side_tolerance_mm=1.0,
+        stringer_lower_tolerance_mm=1.0,
     )
     build_s = time.perf_counter() - t0
 

@@ -1,5 +1,5 @@
 """
-Capture the Preview and Tolerances tabs for the README.
+Capture the Preview, Stringers, and Tolerances tabs for the README.
 
 Run from the project root on a Windows desktop session:
 
@@ -64,6 +64,9 @@ def main():
 
     app.notebook.select(0)
     capture(app, "app-preview.png")
+
+    app.notebook.select(1)  # Stringers tab
+    capture(app, "app-stringers.png")
 
     app.notebook.select(2)  # Tolerances tab (Stringers is now tab 1)
     capture(app, "app-tolerances.png")

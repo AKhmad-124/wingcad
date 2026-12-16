@@ -433,7 +433,9 @@ def _stringer_dims(spec, section_name: str):
     return thickness, length
 
 
-def stringer_tolerance_check(geometry: WingGeometry, stringers, spars):
+def stringer_tolerance_check(geometry: WingGeometry, stringers, spars,
+                             side_tolerance_mm: float = 1.0,
+                             lower_tolerance_mm: float = 1.0):
     """Per-stringer tolerance rows plus the error list, at root and tip.
 
     Checks: stringer depth against local airfoil thickness
@@ -444,6 +446,16 @@ def stringer_tolerance_check(geometry: WingGeometry, stringers, spars):
     swaps them. The special nose stringer is one rectangle dead center
     on the leading edge and has no thickness-remaining value.
     """
+    # Tolerances expand the checked rectangle: side tolerance adds half
+    # to each side of the width, lower tolerance adds the full amount to
+    # the depth downward, and nothing upward (face stays tangent).
+    side_tolerance_mm = float(side_tolerance_mm)
+    lower_tolerance_mm = float(lower_tolerance_mm)
+    if not (math.isfinite(side_tolerance_mm) and side_tolerance_mm >= 0):
+        raise ValueError("Stringer side tolerance must be a finite number >= 0.")
+    if not (math.isfinite(lower_tolerance_mm) and lower_tolerance_mm >= 0):
+        raise ValueError("Stringer lower tolerance must be a finite number >= 0.")
+
     sections = [
         ("root", geometry.root_airfoil, geometry.p.root_chord),
         ("tip", geometry.tip_airfoil, geometry.p.tip_chord),
@@ -469,7 +481,7 @@ def stringer_tolerance_check(geometry: WingGeometry, stringers, spars):
                 values = {}
                 for section_name, unit_section, chord in sections:
                     section_thickness, section_length = _stringer_dims(spec, section_name)
-                    depth = section_length if edge else section_thickness
+                    depth = (section_length if edge else section_thickness) + lower_tolerance_mm
                     local_thickness = thickness_at(unit_section, frac) * chord
                     remaining = local_thickness - depth
                     values[section_name] = (local_thickness, remaining)
@@ -501,12 +513,16 @@ def stringer_tolerance_check(geometry: WingGeometry, stringers, spars):
         for spec_idx, spec in enumerate(stringers):
             frac, upper, lower, edge, nose = _normalize_stringer(spec)
             section_thickness, section_length = _stringer_dims(spec, section_name)
-            width = section_thickness if edge else section_length
-            depth = section_length if edge else section_thickness
+            width = (section_thickness if edge else section_length) + side_tolerance_mm
+            depth = (section_length if edge else section_thickness) + lower_tolerance_mm
             if nose:
                 rectangles.append((
                     "nose stringer",
-                    _nose_rectangle_local(scaled, section_thickness, section_length),
+                    _nose_rectangle_local(
+                        scaled,
+                        section_thickness + side_tolerance_mm,
+                        section_length + lower_tolerance_mm,
+                    ),
                     (spec_idx, "nose"),
                 ))
                 continue
@@ -549,6 +565,10 @@ def stringer_tolerance_check(geometry: WingGeometry, stringers, spars):
     return rows, issues
 
 
-def stringer_tolerance_issues(geometry: WingGeometry, stringers, spars) -> list[StringerIssue]:
+def stringer_tolerance_issues(geometry: WingGeometry, stringers, spars,
+                              side_tolerance_mm: float = 1.0,
+                              lower_tolerance_mm: float = 1.0) -> list[StringerIssue]:
     """Error list only; see `stringer_tolerance_check` for table rows."""
-    return stringer_tolerance_check(geometry, stringers, spars)[1]
+    return stringer_tolerance_check(
+        geometry, stringers, spars, side_tolerance_mm, lower_tolerance_mm
+    )[1]

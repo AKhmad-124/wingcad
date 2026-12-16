@@ -42,7 +42,8 @@ def _reset_to_defaults(app):
     app.nose_tip_thickness.var.set("3")
     app.nose_tip_length.var.set("4")
     app.show_stringers.set(True)
-    app.stringer_clearance.var.set("1")
+    app.stringer_side_tolerance.var.set("1")
+    app.stringer_lower_tolerance.var.set("1")
     app.nose_stringer.set(True)
     app._reset_stringers_to_defaults()
 
@@ -98,10 +99,11 @@ def test_default_example_has_no_tolerance_warnings(window):
 
 
 def test_stringer_defaults(window):
-    show, clearance, stringers = window._read_stringer_settings()
+    show, side_tol, lower_tol, stringers = window._read_stringer_settings()
 
     assert show is True
-    assert clearance == pytest.approx(1.0)
+    assert side_tol == pytest.approx(1.0)
+    assert lower_tol == pytest.approx(1.0)
     assert window.nose_root_thickness.get() == pytest.approx(3.0)
     assert window.nose_root_length.get() == pytest.approx(8.0)
     assert window.nose_tip_thickness.get() == pytest.approx(3.0)
@@ -157,8 +159,8 @@ def test_stringer_intersecting_spar_is_tolerance_error(window):
     row = window.stringer_rows[0]
     row.position_pct.var.set("25")
     row.edge_var.set(True)
-    row.root_length.var.set("22")
-    row.tip_length.var.set("22")
+    row.root_length.var.set("21")
+    row.tip_length.var.set("21")
     window._refresh_preview()
 
     assert "error" in _row_tags(window)[0]
@@ -274,6 +276,29 @@ def test_spar_on_spar_overlap_is_error(window):
     rows = dict(window._summary_rows())
     assert rows["Minimum spar gap"].startswith("-10.00 mm")
     assert rows["Tolerance status"] == "ERROR - Spar 1 intersects Spar 2"
+
+
+def test_lower_tolerance_changes_stringer_calculations(window):
+    window.stringer_lower_tolerance.var.set("20")
+    window._refresh_preview()
+
+    labels = [
+        window.tol_tree.item(item, "values")[0]
+        for item in window.tol_tree.get_children()
+    ]
+    assert any(label.startswith("Str") for label in labels)
+    assert any(label == "Nose stringer" for label in labels)
+
+    erring_str_rows = [
+        item for item in window.tol_tree.get_children()
+        if window.tol_tree.item(item, "values")[0].startswith(("Str", "Nose"))
+        and "error" in window.tol_tree.item(item, "tags")
+    ]
+    assert erring_str_rows
+
+    rows = dict(window._summary_rows())
+    assert rows["Tolerance status"].startswith("ERROR")
+    assert rows["Stringer checks"] != "OK"
 
 
 def test_clearance_table_marks_error_for_total_intersection(window):

@@ -405,6 +405,22 @@ because per-body named materials on all 19 bodies cost about 20 s;
 see the material tradeoff above. Timing rows are appended by
 `cad/timed_runs.py` to `docs/timing_results.csv` for later graphs.
 
+Final stringer construction (supersedes the notch paragraph above):
+ribs keep the clean original outline (airfoil spline plus spar slots),
+and stringer pockets are cut through the finished rib bodies with
+expanded square-bar loft cuts built while only ribs exist (skin is
+built last, so the unscoped cut cannot touch it). Stringer outer faces
+are tangent to the skin surface (zero sinking offset; the earlier
+0.6 mm sink risked skin fit problems). Tolerances are split in the GUI:
+side tolerance (added half each side of the width) and lower tolerance
+(added full downward, nothing upward), both default 1 mm, and the
+tolerance calculations use the expanded rectangles so changing them
+changes the numbers and table rows. Cut bars extend 5 mm past both
+ends and sit 1 mm proud of the surface so end ribs pocket cleanly
+without fragments. Builds are watched live in a locked isometric view
+(window visible); that watched run measured 36.7 s build versus 30.6 s
+best with the window hidden during the same code path.
+
 Sub-30 s floor, measured: the loft-cut architecture needs 46 sketches
 and 27 features (ribs, cuts, spars, bars, skin) plus template load
 (2.5 s) and the material tail (about 2.5 s). At the measured

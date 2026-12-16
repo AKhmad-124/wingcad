@@ -91,7 +91,7 @@ PROFILE_MAX_POINTS = 28       # spline points kept per airfoil profile sketch
 SLOT_ARC_POINTS = 8           # spline points per semicircle end of a spar slot
 RIB_BASE_PLANE = "Right Plane"  # XZ plane (y = 0) in the default template
 SKIN_TRANSPARENCY = 0.6       # 0 = opaque, 1 = fully transparent
-STRINGER_SKIN_OFFSET_MM = 0.6  # stringer outer face sits this far below skin surface
+STRINGER_SKIN_OFFSET_MM = 0.0  # outer face tangent to the skin surface (no sinking)
 RIB_MATERIAL = "Pine"
 SPAR_MATERIAL = "Alumina"
 _MATERIAL_DB_CANDIDATES = [
@@ -1362,7 +1362,8 @@ class SolidWorksSession:
 def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
                     structure: StructureLayout, status_cb=None,
                     spar_hole_clearance_mm: float = 1.0, stringers=None,
-                    stringer_clearance_mm: float = 1.0):
+                    stringer_side_tolerance_mm: float = 1.0,
+                    stringer_lower_tolerance_mm: float = 1.0):
     """Build the wing with redraws suppressed, then restore the UI.
 
     Profiling showed feature-tree snapshots and repeated forced rebuilds
@@ -1374,7 +1375,6 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
     app = session.app
     try:
         app.CommandInProgress = True
-        app.Visible = False
     except Exception:
         pass
     try:
@@ -1383,12 +1383,12 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
             status_cb=status_cb,
             spar_hole_clearance_mm=spar_hole_clearance_mm,
             stringers=stringers,
-            stringer_clearance_mm=stringer_clearance_mm,
+            stringer_side_tolerance_mm=stringer_side_tolerance_mm,
+            stringer_lower_tolerance_mm=stringer_lower_tolerance_mm,
         )
     finally:
         try:
             app.CommandInProgress = False
-            app.Visible = True
         except Exception:
             pass
 
@@ -1396,7 +1396,8 @@ def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
 def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
                     structure: StructureLayout, status_cb=None,
                     spar_hole_clearance_mm: float = 1.0, stringers=None,
-                    stringer_clearance_mm: float = 1.0):
+                    stringer_side_tolerance_mm: float = 1.0,
+                    stringer_lower_tolerance_mm: float = 1.0):
     """Build the wing in SolidWorks: skin loft, rib base extrudes, spar lofts.
 
     Nothing is merged: the skin, every rib, and every spar stay their own
@@ -1423,6 +1424,14 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
     if semi <= 0:
         raise SolidWorksError("Semi-span must be greater than zero.")
 
+    # Lock the view to isometric so the user watches the wing build from
+    # one consistent angle (standard view id 7, verified live).
+    try:
+        model.ShowNamedView2("", 7)
+        model.ViewZoomtofit2()
+    except Exception:
+        pass
+
     tracker = _NameTracker()
     material_assignments = []
     feature_mgr = _wrap(model.FeatureManager, "IFeatureManager")
@@ -1445,15 +1454,22 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
         tip_center = geometry.spar_center_3d(structure.spar_fraction_at(spar, semi), semi)
         spar_axes.append((root_center, tip_center))
 
-    if not (math.isfinite(stringer_clearance_mm) and stringer_clearance_mm >= 0):
-        raise ValueError("Stringer clearance must be a finite number >= 0.")
+    for label, value in (
+        ("side tolerance", stringer_side_tolerance_mm),
+        ("lower tolerance", stringer_lower_tolerance_mm),
+    ):
+        if not (math.isfinite(value) and value >= 0):
+            raise ValueError(f"Stringer {label} must be a finite number >= 0.")
     stringer_bars = _stringer_bars(geometry, stringers) if stringers else []
+    # Pocket bars: width expanded by the side tolerance (half each side
+    # via the shared center), depth expanded by the full lower tolerance,
+    # outer face flush with the skin surface (nothing added upward).
     cut_bars = (
         _stringer_bars(
             geometry, stringers,
-            width_expand_mm=stringer_clearance_mm,
-            depth_expand_mm=stringer_clearance_mm + STRINGER_SKIN_OFFSET_MM,
-            skin_offset_mm=-stringer_clearance_mm / 2.0,
+            width_expand_mm=stringer_side_tolerance_mm,
+            depth_expand_mm=stringer_lower_tolerance_mm + 1.0,
+            skin_offset_mm=-1.0,
             extend_mm=5.0,
         )
         if stringers else []
@@ -1569,6 +1585,11 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
 
     # No final rebuild: every feature already rebuilt as it was created,
     # and an extra full rebuild measured seconds for no geometry change.
+    try:
+        model.ShowNamedView2("", 7)
+        model.ViewZoomtofit2()
+    except Exception:
+        pass
     try:
         feature_mgr.EnableFeatureTree = True
         feature_mgr.EnableFeatureTreeWindow = True

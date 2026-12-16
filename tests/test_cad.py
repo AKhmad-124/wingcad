@@ -394,7 +394,28 @@ def test_nose_profile_points_sit_on_leading_edge():
 
     assert points.shape == (8, 3)
     assert _area_xz(np.vstack([points, points[:1]])) == pytest.approx(24.0, abs=1.0)
-    assert points[:, 0].min() == pytest.approx(0.6, abs=0.5)
+    assert points[:, 0].min() == pytest.approx(0.0, abs=0.5)
+
+
+def test_stringer_bars_expand_width_and_depth_for_cut_tools():
+    geometry = _flat_wing()
+    bars = _stringer_bars(
+        geometry,
+        [{
+            "frac": 0.50, "upper": True, "lower": False, "edge": False, "nose": False,
+            "thickness_root": 3.0, "length_root": 8.0,
+            "thickness_tip": 3.0, "length_tip": 4.0,
+        }],
+        width_expand_mm=1.0, depth_expand_mm=1.6, skin_offset_mm=0.0,
+    )
+
+    corners = bars[0]["root_corners"]
+    edge_lengths = sorted(
+        float(np.linalg.norm(corners[(i + 1) % 4] - corners[i])) for i in range(4)
+    )
+    # Flat bar is 8 wide x 3 deep; expanded cut profile is 9 x 4.6.
+    assert edge_lengths[0] == pytest.approx(4.6)
+    assert edge_lengths[-1] == pytest.approx(9.0)
 
 
 def test_stringer_dims_interpolate_root_to_tip():
