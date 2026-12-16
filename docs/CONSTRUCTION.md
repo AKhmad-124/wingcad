@@ -40,8 +40,7 @@ relative to the rib plane. Two candidate hole shapes:
    at every depth through the material. The slot is part of the rib
    sketch, so the DXF profile and the 3D hole are the same shape. The
    spar is one continuous straight cylinder and the slots are centered
-   on that same straight axis. Details in
-   `docs/SOLIDWORKS_TRIAL_NOTES.md`.
+   on that same straight axis. Details are in the local trial notes.
 2. Boolean or extrude cut from the real 3D spar solid. Build the actual
    tilted spar as a swept cylinder in the model, then use it directly
    as the cutting tool against each rib body (combine/subtract).

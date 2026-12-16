@@ -2,7 +2,8 @@
 
 What is done, in the order it was built. The README has the short
 version. Construction detail is in `docs/CONSTRUCTION.md`, and the
-SolidWorks API findings are in `docs/SOLIDWORKS_TRIAL_NOTES.md`.
+SolidWorks API findings are kept in a local trial notes file that is
+not in the repo.
 
 ## Done
 
@@ -51,7 +52,7 @@ SolidWorks API findings are in `docs/SOLIDWORKS_TRIAL_NOTES.md`.
   loft cuts. Materials: part-level Pine for the wood bodies, Alumina
   per spar. A default wing with 8 stringers built in 16.6 to 40.0 s
   across repetitions with zero interference (see Timing below and the
-  timing floor discussion in `docs/SOLIDWORKS_TRIAL_NOTES.md`).
+  timing floor discussion in the local trial notes).
 - 3D preview uses a fixed 5x thickness vertical scale, and a reset
   button restores the original isometric view.
 - Builds run watched in a locked isometric view: the view is
@@ -129,7 +130,7 @@ feature-tree snapshots, batched material assignment, UI suppression
 during the build) the same inputs on the same machine took 21.3 s,
 17.6 s and 27.2 s, a mean of 22.0 s. That is 91.9%, 90.3% and 92.1%
 less time per run, and 91.6% less on the mean. Tables and method are
-in `docs/SOLIDWORKS_TRIAL_NOTES.md`.
+in the local trial notes.
 
 ![Timed repetitions of the default wing with 8 stringers](preview/timing-stringers8.png)
 

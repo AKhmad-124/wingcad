@@ -16,7 +16,7 @@ The Stringers tab holds everything stringer related: per-stringer root and tip s
 
 ![AutoWing app, Tolerances tab](docs/preview/app-tolerances.png)
 
-The Tolerances tab draws the root and tip sections with each spar centered on the mid-thickness line, followed by the clearance table. Warning and error states color the table text only, not the row. App screenshots are captured from the running app with `python docs/capture_app.py`.
+The Tolerances tab draws the root and tip sections with each spar centered on the mid-thickness line, followed by the clearance table. Warning and error states color the table text only, not the row. App screenshots are captured from the running app.
 
 ## Running it
 ```
@@ -88,12 +88,14 @@ The full done list, test coverage and branch state are in `docs/STATUS.md`. In s
 
 Build times for the default wing with 8 stringers, 16 runs on the test machine: mean 31.7 s, median 33.0 s, fastest 16.6 s, slowest 40.0 s, with 4 runs under 30 s and all 16 under 45 s. The raw data is in `docs/timing_results.csv`. Machine specs, the first version builds (182 to 345 s) and the 91.6% optimisation are in `docs/STATUS.md`.
 
+![First three timed builds, first version vs optimised version](docs/preview/timing-early-builds.png)
+
+The first three builds on the same machine: first version (old algorithm) mean 263.8 s, optimised version mean 22.0 s, which is 91.6% less time. Per-run numbers are in `docs/STATUS.md`.
+
 ## Next steps
-1. Cut a physical rib with the obround slot and check the spar fit by hand. If the fit is wrong, fall back to the boolean-cut comparison in `docs/CONSTRUCTION.md` and re-cut.
-2. Test the GUI "Send to SolidWorks" button end to end on SolidWorks 2025.
-3. Add rib DXF export from the flat rib faces (never from a drawing view with hidden lines; see `docs/CONSTRUCTION.md`).
-4. Holding jig
-5. Tolerance outline
+1. Add rib DXF export from the flat rib faces (never from a drawing view with hidden lines; see `docs/CONSTRUCTION.md`).
+2. Holding jig
+3. Tolerance outline
 
 ## Future work
 - Profiles and default wings

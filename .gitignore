@@ -7,3 +7,7 @@ venv/
 build/
 dist/
 *.spec
+
+# Local working files, kept on this machine only
+docs/SOLIDWORKS_TRIAL_NOTES.md
+docs/capture_app.py
