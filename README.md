@@ -101,8 +101,9 @@ anything above this is easy to fit and assemble.
   separate unmerged square bars (like square spars) seated in pockets cut
   through the plain rib bodies with expanded loft cuts (part-level Pine
   material, spars Alumina): a default wing with 8 stringers builds in
-  about 31 to 37 s depending on whether the window is watched (best
-  30.6 s measured) with zero interference; see the timing floor
+  16.6 to 40.0 s across repetitions (best 16.6 s measured with the
+  isometric view refreshed between phases so the build stays visible)
+  with zero interference; see the timing floor
   discussion in `docs/SOLIDWORKS_TRIAL_NOTES.md`
 - Done: 3D preview uses a fixed 5x thickness vertical scale and a reset button
   restores the original isometric view
@@ -172,7 +173,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-The suite currently has 228 tests: 203 core/viz/CAD helpers and 25 GUI.
+The suite currently has 229 tests: 204 core/viz/CAD helpers and 25 GUI.
 
 Coverage highlights:
 

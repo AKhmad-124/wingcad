@@ -1359,6 +1359,30 @@ class SolidWorksSession:
         return model
 
 
+def _refresh_isometric_view(session: SolidWorksSession, model):
+    """Re-apply the locked isometric view and redraw between build phases.
+
+    CommandInProgress is lifted for the redraw so the user actually
+    watches features appear from one consistent isometric angle, then
+    restored so the next phase stays fast.
+    """
+    app = session.app
+    try:
+        app.CommandInProgress = False
+    except Exception:
+        pass
+    try:
+        model.ShowNamedView2("", 7)  # swIsometricView
+        model.ViewZoomtofit2()
+        model.GraphicsRedraw2()
+    except Exception:
+        pass
+    try:
+        app.CommandInProgress = True
+    except Exception:
+        pass
+
+
 def build_wing_part(session: SolidWorksSession, geometry: WingGeometry,
                     structure: StructureLayout, status_cb=None,
                     spar_hole_clearance_mm: float = 1.0, stringers=None,
@@ -1426,11 +1450,7 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
 
     # Lock the view to isometric so the user watches the wing build from
     # one consistent angle (standard view id 7, verified live).
-    try:
-        model.ShowNamedView2("", 7)
-        model.ViewZoomtofit2()
-    except Exception:
-        pass
+    _refresh_isometric_view(session, model)
 
     tracker = _NameTracker()
     material_assignments = []
@@ -1511,6 +1531,8 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
             material_assignments.append((body_name, RIB_MATERIAL))
         report(f"  rib {i + 1}/{len(rib_ys)} done")
 
+    _refresh_isometric_view(session, model)
+
     if cut_bars:
         report("Cutting stringer pockets through ribs (loft cuts)...")
         for cut_count, bar in enumerate(cut_bars, start=1):
@@ -1518,6 +1540,8 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
             second = _make_line_profile_sketch(model, bar["tip_corners"], tracker=tracker)
             _cut_loft_profiles(model, first, second)
             report(f"  stringer pocket {cut_count} cut ({bar['side']})")
+
+    _refresh_isometric_view(session, model)
 
     report("Building spars (one continuous cylinder per spar)...")
     for i, (spar, (axis_root, axis_tip)) in enumerate(zip(structure.p.spars, spar_axes)):
@@ -1538,6 +1562,8 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
             material_assignments.append((body_name, SPAR_MATERIAL))
         report(f"  spar {i + 1}/{len(structure.p.spars)} done")
 
+    _refresh_isometric_view(session, model)
+
     if stringer_bars:
         report("Building stringers (square bars)...")
         # Same trick as the spars: two rectangular profiles perpendicular
@@ -1552,6 +1578,8 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
             if body_name is not None:
                 material_assignments.append((body_name, RIB_MATERIAL))
             report(f"  stringer {stringer_count} done ({bar['side']})")
+
+    _refresh_isometric_view(session, model)
 
     report("Building the skin loft (root and tip sections)...")
     root_sketch = _make_spline_sketch(
@@ -1585,11 +1613,7 @@ def _build_wing_part_inner(session: SolidWorksSession, geometry: WingGeometry,
 
     # No final rebuild: every feature already rebuilt as it was created,
     # and an extra full rebuild measured seconds for no geometry change.
-    try:
-        model.ShowNamedView2("", 7)
-        model.ViewZoomtofit2()
-    except Exception:
-        pass
+    _refresh_isometric_view(session, model)
     try:
         feature_mgr.EnableFeatureTree = True
         feature_mgr.EnableFeatureTreeWindow = True

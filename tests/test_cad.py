@@ -418,6 +418,33 @@ def test_stringer_bars_expand_width_and_depth_for_cut_tools():
     assert edge_lengths[-1] == pytest.approx(9.0)
 
 
+def test_refresh_isometric_view_locks_view_and_restores_suppression():
+    from cad.solidworks_api import _refresh_isometric_view
+
+    calls = []
+
+    class FakeApp:
+        CommandInProgress = True
+
+    class FakeModel:
+        def ShowNamedView2(self, name, view_id):
+            calls.append(("view", name, view_id))
+
+        def ViewZoomtofit2(self):
+            calls.append(("zoom",))
+
+        def GraphicsRedraw2(self):
+            calls.append(("redraw",))
+
+    class FakeSession:
+        app = FakeApp()
+
+    _refresh_isometric_view(FakeSession(), FakeModel())
+
+    assert calls == [("view", "", 7), ("zoom",), ("redraw",)]
+    assert FakeSession.app.CommandInProgress is True
+
+
 def test_stringer_dims_interpolate_root_to_tip():
     spec = {
         "thickness_root": 3.0, "length_root": 8.0,

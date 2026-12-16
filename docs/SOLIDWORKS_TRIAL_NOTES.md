@@ -418,8 +418,13 @@ tolerance calculations use the expanded rectangles so changing them
 changes the numbers and table rows. Cut bars extend 5 mm past both
 ends and sit 1 mm proud of the surface so end ribs pocket cleanly
 without fragments. Builds are watched live in a locked isometric view
-(window visible); that watched run measured 36.7 s build versus 30.6 s
-best with the window hidden during the same code path.
+(window visible): the build re-applies the isometric named view with a
+forced redraw between phases (ribs, pockets, spars, stringers, skin)
+while the fast-suppressed phases run in between, and a mid-build
+screenshot verified the Isometric label with the wing visibly in
+progress. An earlier watched run measured 36.7 s build versus 30.6 s
+best with the window hidden; the verified mid-build run measured
+16.6 s build (fresh session, same watched behavior).
 
 Sub-30 s floor, measured: the loft-cut architecture needs 46 sketches
 and 27 features (ribs, cuts, spars, bars, skin) plus template load
@@ -433,8 +438,10 @@ still returns no feature on SW 2025; extrude-from-3D-sketch fails;
 offset extrudes work (start type 3) and removed the datum planes.
 Relaxing the loft-cut requirement (notches in the rib sketch, previous
 approach) measured 25.6 s. Within the loft-cut architecture plus
-named spar materials, reliably beating 30 s on this machine/session
-was not achievable in repeated measurement.
+named spar materials, reliably beating 30 s on the long-running
+session above was not achievable in repeated measurement, although
+one fresh-session run measured 16.6 s, so session state matters more
+than the architecture floor alone.
 
 Two bugs found by measuring the first square-bar build (body bounding
 boxes): (1) line profiles were drawn in millimetres instead of metres,

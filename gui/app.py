@@ -336,9 +336,13 @@ class AutoWingApp(tk.Tk):
         pad = ttk.Frame(parent, padding=16)
         pad.pack(fill="both", expand=True)
 
-        ttk.Label(pad, text="Stringers", font=("", 12, "bold")).pack(anchor="w")
+        header = ttk.Frame(pad)
+        header.pack(fill="x", pady=(0, 6))
+        text_frame = ttk.Frame(header)
+        text_frame.pack(side="left", fill="y", padx=(0, 16))
+        ttk.Label(text_frame, text="Stringers", font=("", 12, "bold")).pack(anchor="w")
         ttk.Label(
-            pad,
+            text_frame,
             text=("Longitudinal wood strips that hold the skin between the ribs.\n"
                   "Flat (default): the long side lies on the skin for a bigger glue "
                   "area, thickness into the wing.\n"
@@ -346,25 +350,32 @@ class AutoWingApp(tk.Tk):
                   "into the wing, because the nose is sharp."),
             foreground="#555",
             justify="left",
-            wraplength=850,
-        ).pack(anchor="w", pady=(2, 8))
+            wraplength=440,
+        ).pack(anchor="w", pady=(2, 6))
 
         ttk.Label(
-            pad,
+            text_frame,
             text=("Every stringer has its own root and tip sizes (for example "
                   "8 mm long at the root and 4 mm at the tip). The nose "
                   "stringer has its own settings too."),
             foreground="#555",
             justify="left",
-            wraplength=850,
-        ).pack(anchor="w", pady=(0, 6))
+            wraplength=440,
+        ).pack(anchor="w", pady=(0, 2))
 
-        body = ttk.Frame(pad)
-        body.pack(fill="both", expand=True)
-        left = ttk.Frame(body)
-        left.pack(side="left", fill="y", padx=(0, 12))
-        right = ttk.Frame(body)
-        right.pack(side="left", fill="both", expand=True)
+        diag_frame = ttk.Frame(header)
+        diag_frame.pack(side="left", fill="both", expand=True)
+        ttk.Label(diag_frame, text="Tolerance expansion", font=("", 11, "bold")).pack(anchor="w", pady=(0, 2))
+        self.diag_fig = plt.Figure(figsize=(6, 1.6))
+        self.ax_diag = self.diag_fig.add_subplot(111)
+        self.diag_canvas = FigureCanvasTkAgg(self.diag_fig, master=diag_frame)
+        # Fixed figure height: the diagram must not expand and squeeze the
+        # properties below it when the window is resized.
+        self.diag_canvas.get_tk_widget().pack(fill="x")
+
+        ttk.Separator(pad).pack(fill="x", pady=4)
+        left = ttk.Frame(pad)
+        left.pack(fill="x")
 
         show_controls = ttk.Frame(left)
         show_controls.pack(fill="x", pady=(2, 6))
@@ -415,7 +426,7 @@ class AutoWingApp(tk.Tk):
         ttk.Label(left, text="Stringer positions", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
         scroll_frame = ttk.Frame(left)
         scroll_frame.pack(fill="x", pady=2)
-        rows_canvas = tk.Canvas(scroll_frame, height=190, highlightthickness=0)
+        rows_canvas = tk.Canvas(scroll_frame, height=120, highlightthickness=0)
         rows_scrollbar = ttk.Scrollbar(
             scroll_frame, orient="vertical", command=rows_canvas.yview
         )
@@ -424,7 +435,17 @@ class AutoWingApp(tk.Tk):
             "<Configure>",
             lambda e: rows_canvas.configure(scrollregion=rows_canvas.bbox("all")),
         )
-        rows_canvas.create_window((0, 0), window=self.stringer_container, anchor="nw")
+        container_window = rows_canvas.create_window(
+            (0, 0), window=self.stringer_container, anchor="nw"
+        )
+
+        def _stretch_rows(event):
+            # Keep each stringer row the full width of the properties area
+            # instead of leaving it at its minimum requested width.
+            if event.width > 1:
+                rows_canvas.itemconfigure(container_window, width=event.width)
+
+        rows_canvas.bind("<Configure>", _stretch_rows)
         rows_canvas.configure(yscrollcommand=rows_scrollbar.set)
         rows_canvas.pack(side="left", fill="both", expand=True)
         rows_scrollbar.pack(side="right", fill="y")
@@ -437,20 +458,17 @@ class AutoWingApp(tk.Tk):
             text="The 80% stringer side is still to be decided.",
             foreground="#1a7f37",
             font=("", 9, "italic"),
-        ).pack(anchor="w", pady=(10, 0))
+        ).pack(anchor="w", pady=(6, 0))
 
-        ttk.Label(right, text="Tolerance expansion", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
-        self.diag_fig = plt.Figure(figsize=(6, 2.6))
-        self.ax_diag = self.diag_fig.add_subplot(111)
-        self.diag_canvas = FigureCanvasTkAgg(self.diag_fig, master=right)
-        self.diag_canvas.get_tk_widget().pack(fill="x", pady=(0, 8))
-
-        ttk.Label(right, text="Sections with stringers", font=("", 11, "bold")).pack(anchor="w", pady=(0, 4))
-        self.str_fig = plt.Figure(figsize=(8, 3.0))
+        ttk.Separator(pad).pack(fill="x", pady=6)
+        ttk.Label(pad, text="Sections with stringers", font=("", 11, "bold")).pack(anchor="w", pady=(0, 2))
+        self.str_fig = plt.Figure(figsize=(8, 1.55))
         self.ax_str_root = self.str_fig.add_subplot(121)
         self.ax_str_tip = self.str_fig.add_subplot(122)
-        self.str_canvas = FigureCanvasTkAgg(self.str_fig, master=right)
-        self.str_canvas.get_tk_widget().pack(fill="both", expand=True)
+        self.str_canvas = FigureCanvasTkAgg(self.str_fig, master=pad)
+        # Fixed figure height for the same reason as the diagram above:
+        # the drawing area must not take height away from the properties.
+        self.str_canvas.get_tk_widget().pack(fill="x")
 
     # ---------- stringer rows ----------
 
@@ -560,7 +578,9 @@ class AutoWingApp(tk.Tk):
         lower_px = lower * 3.0
         # Skin surface line.
         ax.plot([-38, 38], [0, 0], color="#1f6feb", linewidth=2.5)
-        ax.text(-37, 3, "skin surface", fontsize=9, color="#1f6feb", va="bottom")
+        # Below the line at the far left so it cannot collide with the
+        # centered "up" label when the diagram is short and wide.
+        ax.text(-56, -1.5, "skin surface", fontsize=9, color="#1f6feb", va="top")
         # Expanded (tolerance) rectangle, dashed, top flush with skin.
         expanded = [
             (-half_w - side_px, 0.0), (half_w + side_px, 0.0),
@@ -600,7 +620,7 @@ class AutoWingApp(tk.Tk):
         ax.text(half_w + side_px + 6, -(depth + lower_px / 2),
                 f"lower +{lower:.1f} mm", fontsize=9,
                 color="#d1242f", va="center")
-        ax.text(0, 7, "up: +0 (flush with skin)", ha="center", fontsize=9,
+        ax.text(0, 8, "up: +0 (flush with skin)", ha="center", fontsize=9,
                 color="#1a7f37")
         ax.set_xlim(-58, 86)
         ax.set_ylim(-38, 14)
