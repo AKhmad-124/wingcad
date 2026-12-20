@@ -1,5 +1,5 @@
 # AutoWing
-AutoWing is a desktop app for designing the structure of a wooden wing. You enter NACA airfoil codes and dimensions (span, chords, sweep, dihedral, twist, ribs and spars), and it draws the wing live, checks the clearances for spars and stringers, and can build the part in SolidWorks 2025 with the skin, ribs, spars and stringers as separate solid bodies, nothing merged.
+AutoWing is a desktop app for designing the structure of a wooden wing. You enter NACA airfoil codes and dimensions (span, chords, sweep, dihedral, twist, ribs and spars), and it draws the wing live, checks the clearances for spars and stringers, and can build the part in SolidWorks 2025 with the skin, ribs, spars and stringers as separate solid bodies, nothing merged. Licensed under the Apache License, Version 2.0; see `LICENSE` and `NOTICE`.
 
 ## Preview
 ![SolidWorks 2025 build: tapered wing with transparent skin, pine ribs, and two alumina spars](docs/preview/solidworks-wing.png)
